@@ -46,5 +46,5 @@ module.exports = {
       releaseType: "release",
     },
   ],
-  artifactName: "${productName}-${version}-setup-${arch}.${ext}",
+  artifactName: "Music-Automatic-${version}-setup-${arch}.${ext}",
 };

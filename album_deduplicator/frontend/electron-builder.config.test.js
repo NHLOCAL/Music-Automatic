@@ -5,6 +5,9 @@ const require = createRequire(import.meta.url);
 const builderConfig = require("./electron-builder.config.cjs");
 
 describe("electron builder config", () => {
+  it("uses the same installer name locally and on GitHub", () => {
+    expect(builderConfig.artifactName).toBe("Music-Automatic-${version}-setup-${arch}.${ext}");
+  });
   it("applies the safe per-user installation path override", () => {
     expect(builderConfig.nsis.include).toBe("electron/installer/hooks.nsh");
   });
