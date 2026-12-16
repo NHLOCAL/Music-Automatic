@@ -84,10 +84,11 @@ def plot_and_print_global_feature_importances(model, feature_names, top_n=15):
     plt.tight_layout()
     plt.show() # ניתן לשמור את הגרף במקום או בנוסף להצגה
 
-def evaluate_model_performance(model, X_test, y_test, model_name="Loaded LightGBM Model"):
+def evaluate_model_performance(model, X_test, y_test, model_name="Loaded LightGBM Model", *, y_pred=None):
     # ניתן לשקול לשמור את הגרפים לתיקיית פלט אם צריך
     print(f"\n--- הערכת ביצועי מודל: {model_name} על סט הבדיקה ---")
-    y_pred = model.predict(X_test)
+    if y_pred is None:
+        y_pred = model.predict(X_test)
     rmse = np.sqrt(mean_squared_error(y_test, y_pred))
     mae = mean_absolute_error(y_test, y_pred)
     r2 = r2_score(y_test, y_pred)
@@ -129,12 +130,15 @@ def format_outlier_explanation(shap_values_sample, feature_names, feature_values
     return "\n".join(explanation_lines)
 
 def identify_and_collate_outliers_info(model, shap_explainer, X_test, y_test, original_test_df_full,
-                                       model_feature_names, target_column, error_threshold, n_shap_features):
+                                       model_feature_names, target_column, error_threshold, n_shap_features,
+                                       *, y_pred=None):
     output_lines = [f"--- זיהוי דגימות עם שגיאת חיזוי גדולה מ- {error_threshold:.2f} ---"]
     separator_line = "-" * 70
-    y_pred = model.predict(X_test)
+    if y_pred is None:
+        y_pred = model.predict(X_test)
+    errors = y_test - y_pred
     results_df = pd.DataFrame({'actual_value': y_test, 'predicted_value': y_pred,
-                               'error': y_test - y_pred, 'absolute_error': np.abs(y_test - y_pred)},
+                               'error': errors, 'absolute_error': np.abs(errors)},
                               index=y_test.index)
     cols_to_display_from_original = ['folder1_path_id', 'folder2_path_id', 'label_source']
     existing_cols_to_display = [col for col in cols_to_display_from_original if col in original_test_df_full.columns]
@@ -198,7 +202,8 @@ def main():
         return
 
     plot_and_print_global_feature_importances(model, model_feature_names, top_n=TOP_N_GLOBAL_FEATURES)
-    evaluate_model_performance(model, X_test, y_test)
+    y_pred = model.predict(X_test)
+    evaluate_model_performance(model, X_test, y_test, y_pred=y_pred)
     
     print("\nמאתחל SHAP explainer...")
     try:
@@ -212,11 +217,11 @@ def main():
     if explainer:
         outliers_summary_text = identify_and_collate_outliers_info(
             model, explainer, X_test, y_test, original_test_df,
-            model_feature_names, TARGET_COLUMN, OUTLIER_ERROR_THRESHOLD, N_SHAP_FEATURES_TO_SHOW
+            model_feature_names, TARGET_COLUMN, OUTLIER_ERROR_THRESHOLD, N_SHAP_FEATURES_TO_SHOW,
+            y_pred=y_pred,
         )
     else:
-        y_pred_basic = model.predict(X_test)
-        errors_basic = np.abs(y_test - y_pred_basic)
+        errors_basic = np.abs(y_test - y_pred)
         num_basic_outliers = np.sum(errors_basic > OUTLIER_ERROR_THRESHOLD)
         outliers_summary_text = (f"--- זיהוי דגימות עם שגיאת חיזוי גדולה מ- {OUTLIER_ERROR_THRESHOLD:.2f} (ללא נימוקי SHAP) ---\n"
                                  f"נמצאו {num_basic_outliers} דגימות חריגות (לפי שגיאה אבסולוטית).\n"
