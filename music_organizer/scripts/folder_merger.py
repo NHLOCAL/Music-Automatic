@@ -14,7 +14,10 @@
 import csv
 import os
 import shutil
-from identify_similarities import similarity_sure
+if __package__:
+    from .identify_similarities import similarity_sure
+else:
+    from identify_similarities import similarity_sure
 
 
 class SingerMerger:
@@ -71,10 +74,11 @@ class SingerMerger:
 
     def merge_folders_by_csv(self):
         os.chdir(self.dir_path)
+        listed = set(self.dir_listing)
         for source_name, target_name in self.singer_list:
             if source_name == target_name:
                 continue
-            if source_name not in self.dir_listing or target_name not in self.dir_listing:
+            if source_name not in listed or target_name not in listed:
                 continue
 
             old_path = os.path.join(os.getcwd(), source_name)

@@ -30,3 +30,35 @@ def test_degenerate_inputs_keep_original_errors(function):
         function("abc", [])
     with pytest.raises(IndexError):
         function("abc", ["abc", "abc"])
+
+
+def test_bound_shortlist_never_drops_self_duplicates_ties_or_nonoptimal_lcs():
+    # More exact matches than the shortlist can hold.
+    query = "a" * 204
+    names = [query] * 15 + [query + "x", query + "y", "ab"]
+    assert find_text_similarity(query, names)[0] == query + "x"
+    assert similarity_sure(query, names) == (True, query + "x")
+    # Autojunk suppresses repeated characters on one side, even if LCS
+    # gives a very high upper bound.
+    names = ["b" + query] * 15 + [query[:190], "abc"]
+    assert find_text_similarity(query, names)[0] == query[:190]
+    assert similarity_sure(query, names) == (True, query[:190])
+
+
+def test_merge_uses_initial_membership_but_rechecks_actual_paths(tmp_path, monkeypatch):
+    from music_organizer.scripts.folder_merger import SingerMerger
+
+    root = tmp_path / "music"
+    root.mkdir()
+    for name in ("source", "merged", "other"):
+        (root / name).mkdir()
+    (root / "source" / "song").write_text("track")
+    (root / "other" / "keep").write_text("unchanged")
+    csv = tmp_path / "artists.csv"
+    csv.write_text("missing,merged\nother,missing\nsource,merged\nsource,other\nother,other\n")
+    merger = SingerMerger(root, csv)
+    monkeypatch.chdir(tmp_path)
+    merger.merge_folders_by_csv()
+    assert sorted(p.name for p in root.iterdir()) == ["merged", "other"]
+    assert (root / "merged" / "song").read_text() == "track"
+    assert (root / "other" / "keep").read_text() == "unchanged"

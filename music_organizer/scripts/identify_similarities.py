@@ -1,7 +1,44 @@
 from difflib import SequenceMatcher
 from rapidfuzz import fuzz, process
-# יבוא פונקציה לקריאת עץ תיקיות
-from os.path import join, getsize
+
+
+def _best_match(text, choices, threshold):
+    """Use a longest-common-subsequence bound, then score exactly.
+
+    SequenceMatcher's matching blocks form a common subsequence. Its
+    score cannot exceed the normalized Indel similarity. Use a little
+    slack at floating point boundaries and break exact ties by input order.
+    """
+    if not choices:
+        raise ValueError("max() arg is an empty sequence")
+    if all(item == text for item in choices):
+        raise IndexError("list index out of range")
+
+    best, best_score, best_index = None, -1.0, len(choices)
+    cutoff = max(0, int(threshold * 100) - 1)
+    limit = 8
+    leaders = process.extract(text, choices, scorer=fuzz.ratio, score_cutoff=cutoff, limit=limit)
+
+    def consider(item, upper_bound, index):
+        nonlocal best, best_score, best_index
+        if item == text or upper_bound + 1e-8 < best_score * 100:
+            return
+        score = SequenceMatcher(None, text, item).ratio()
+        if score >= threshold and (score > best_score or (score == best_score and index < best_index)):
+            best, best_score, best_index = item, score, index
+
+    for choice in leaders:
+        consider(*choice)
+    # A full shortlist is only sufficient if the remaining upper bounds
+    # are strictly lower. Revisit *all* potential winners and ties otherwise.
+    if len(leaders) == limit and leaders[-1][1] + 1e-8 >= best_score * 100:
+        seen = {index for _, _, index in leaders}
+        cutoff = max(cutoff, int(best_score * 100) - 1)
+        for item, bound, index in process.extract_iter(text, choices, scorer=fuzz.ratio, score_cutoff=cutoff):
+            if index not in seen:
+                consider(item, bound, index)
+    return best, best_score
+
 
 def find_text_similarity(text, text_list):
     """
@@ -17,21 +54,7 @@ def find_text_similarity(text, text_list):
     אייטם 2 - מספר המייצג את רמת הדמיון
     אייטם 3 - כרגע מחזיר "None"
     """
-    if not text_list:
-        raise ValueError("max() arg is an empty sequence")
-    best = None
-    best_score = -1.0
-    for item in text_list:
-        if item == text:
-            continue
-        matcher = SequenceMatcher(None, text, item)
-        if matcher.real_quick_ratio() <= best_score or matcher.quick_ratio() <= best_score:
-            continue
-        score = matcher.ratio()
-        if score > best_score:
-            best, best_score = item, score
-    if best is None:
-        raise IndexError("list index out of range")
+    best, best_score = _best_match(text, text_list, 0.0)
     return best, best_score, None
 
 
@@ -60,23 +83,8 @@ def similarity_sure(text, text_list, Similarity_sure=True):
         Required_level_similarity = 1.0 - (str_len * 0.02)
     elif Similarity_sure == True:
         Required_level_similarity = 1.0 - (str_len * 0.01)
-    
-    if not text_list or all(item == text for item in text_list):
-        # Preserve the original exceptions when no non-identical choice exists.
-        return find_text_similarity(text, text_list)
 
-    # SequenceMatcher's matching blocks form a common subsequence. The
-    # longest common subsequence (Indel ratio) therefore bounds its score.
-    # Leave a percentage point of slack at floating-point boundaries.
-    cutoff = max(0, int(Required_level_similarity * 100) - 1)
-    best = None
-    best_score = -1.0
-    for item, _, _index in process.extract_iter(text, text_list, scorer=fuzz.ratio, score_cutoff=cutoff):
-        if item == text:
-            continue
-        score = SequenceMatcher(None, text, item).ratio()
-        if score >= Required_level_similarity and score > best_score:
-            best, best_score = item, score
+    best, _ = _best_match(text, text_list, Required_level_similarity)
     return best is not None, best
 
 
