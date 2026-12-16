@@ -16,20 +16,12 @@ module.exports = {
   ],
   extraResources: [
     {
-      from: "../api",
-      to: "backend-source/api",
+      from: "../build/backend/album-deduplicator-api",
+      to: "backend",
     },
     {
-      from: "../music_dup_lib",
-      to: "backend-source/music_dup_lib",
-    },
-    {
-      from: "../../similarity_model/models/lgbm_regressor_model.joblib",
-      to: "backend-source/data/lgbm_regressor_model.joblib",
-    },
-    {
-      from: "../frontend/dist",
-      to: "backend-source/frontend/dist",
+      from: "dist",
+      to: "backend/_internal/frontend/dist",
     },
   ],
   extraMetadata: {
@@ -40,6 +32,7 @@ module.exports = {
     icon: "build/icons/app-icon.ico",
   },
   nsis: {
+    include: "electron/installer/hooks.nsh",
     installerIcon: "build/icons/app-icon.ico",
     uninstallerIcon: "build/icons/app-icon.ico",
     installerHeaderIcon: "build/icons/app-icon.ico",
