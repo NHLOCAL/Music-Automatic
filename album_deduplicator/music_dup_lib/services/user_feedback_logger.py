@@ -91,6 +91,10 @@ class UserFeedbackLogger:
         source: str,
     ) -> None:
         items_by_folder_id = {item.folder_id: item for item in preview_items}
+        # Preview items arrive grouped by cluster. Retain at most the last
+        # keeper's neighbors, even for an execution spanning many clusters.
+        previous = None
+        neighbors = {}
         for result in execution.results:
             if not result.success:
                 continue
@@ -100,6 +104,10 @@ class UserFeedbackLogger:
             cluster = snapshot.clusters.get(preview_item.cluster_id)
             if cluster is None:
                 continue
+            key = (preview_item.cluster_id, preview_item.keeper_folder_id)
+            if key != previous:
+                neighbors = self._pairs_for_keeper(snapshot, cluster.pair_ids, preview_item.keeper_folder_id)
+                previous = key
             self._append_event(
                 {
                     **self._base_event(session_id=session_id, event_type="delete_executed"),
@@ -121,12 +129,7 @@ class UserFeedbackLogger:
                     },
                     "pairs": self._pair_payloads(
                         snapshot,
-                        [
-                            pair_id
-                            for pair_id in cluster.pair_ids
-                            if self._pair_involves(snapshot, pair_id, preview_item.keeper_folder_id, preview_item.folder_id)
-                        ]
-                        or cluster.pair_ids,
+                        neighbors.get(preview_item.folder_id) or cluster.pair_ids,
                     ),
                     "model_policy": self._model_policy_payload(),
                 }
@@ -208,11 +211,23 @@ class UserFeedbackLogger:
             )
         return payloads
 
-    def _pair_involves(self, snapshot: AnalysisSnapshot, pair_id: str, folder1_id: str, folder2_id: str) -> bool:
-        pair = snapshot.pairs.get(pair_id)
-        if pair is None:
-            return False
-        return {pair.folder1_id, pair.folder2_id} == {folder1_id, folder2_id}
+    @staticmethod
+    def _pairs_for_keeper(
+        snapshot: AnalysisSnapshot, pair_ids: Iterable[str], keeper_id: str
+    ) -> dict[str, list[str]]:
+        neighbors: dict[str, list[str]] = {}
+        for pair_id in pair_ids:
+            pair = snapshot.pairs.get(pair_id)
+            if pair is None:
+                continue
+            if pair.folder1_id == keeper_id:
+                target = pair.folder2_id
+            elif pair.folder2_id == keeper_id:
+                target = pair.folder1_id
+            else:
+                continue
+            neighbors.setdefault(target, []).append(pair_id)
+        return neighbors
 
     def _model_policy_payload(self) -> dict:
         return {
