@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json
 import logging
 import pickle
@@ -18,7 +19,7 @@ def _atomic_cache_file(path: Path, *, binary=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     options = {} if binary else {"encoding": "utf-8"}
     temp = NamedTemporaryFile(
-        mode="wb" if binary else "w", dir=path.parent, delete=False, **options
+        mode="w+b" if binary else "w", dir=path.parent, delete=False, **options
     )
     pending = Path(temp.name)
     try:
@@ -39,6 +40,18 @@ def _write_music_cache(stream, folders: Dict[str, Any]) -> None:
             stream.write(",")
         stream.write(encoder.encode({path: folder})[1:-1])
     stream.write("}")
+
+
+def _comparison_digest(stream) -> bytes | None:
+    # Bound read-ahead for the optional in-process replay. Hash the opened
+    # file, including its profile and keys, never a path or a timestamp.
+    if stream.seek(0, 2) > 4 * 1024 * 1024:
+        return None
+    stream.seek(0)
+    digest = hashlib.sha256()
+    while chunk := stream.read(128 * 1024):
+        digest.update(chunk)
+    return digest.digest()
 
 
 class DataStore:
@@ -139,10 +152,18 @@ class DataStore:
         except Exception as e:
             logger.error(f"Unexpected error loading comparison cache file {self.comparison_cache_file}: {e}", exc_info=True)
             return {}
+    def comparison_file_matches(self, expected: bytes) -> bool:
+        try:
+            with self.comparison_cache_file.open("rb") as stream:
+                return _comparison_digest(stream) == expected
+        except OSError:
+            return False
+
     def save_comparison_results(self,
                                 results_to_update: Union[List[FolderComparisonResult], Dict[FrozenSet[Path], FolderComparisonResult], Dict[FrozenSet[str], FolderComparisonResult]],
                                 cache_profile: str = "partial",
-                                existing_results_map: Union[Dict[FrozenSet[str], FolderComparisonResult], None] = None):
+                                existing_results_map: Union[Dict[FrozenSet[str], FolderComparisonResult], None] = None,
+                                *, with_digest: bool = False) -> bytes | None:
         logger.info(f"Attempting to save/update comparison results to Pickle file: {self.comparison_cache_file}")
         if existing_results_map is None:
             existing_results_map = self.load_comparison_results(cache_profile=cache_profile)
@@ -177,7 +198,13 @@ class DataStore:
                     },
                     f,
                 )
+                # This handle still refers to our unpublished temporary file.
+                # Only expose its fingerprint after a successful replacement.
+                signature = None
+                if with_digest and 1024 <= len(existing_results_map) <= 50_000:
+                    signature = _comparison_digest(f)
             logger.info(f"Comparison results cache successfully updated and saved with {len(existing_results_map)} total entries.")
+            return signature
         except pickle.PicklingError as e:
             logger.error(f"Error pickling updated comparison results: {e}. Results might contain non-serializable types.", exc_info=True)
         except OSError as e:

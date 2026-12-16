@@ -32,7 +32,7 @@ class ComparisonPlan:
     ):
         self.complete = True
         self.replay: list[tuple[int, Path, Path, FolderComparisonResult]] | None = None
-        self._replayed_cache_count = 0
+        self.replayed_cache_count = 0
         self.engine = engine
         self.cache = cache
         groups: dict[int, list[FolderInfo]] = defaultdict(list)
@@ -87,7 +87,7 @@ class ComparisonPlan:
             # The preceding i rows have lengths n-1, n-2, ..., n-i.
             ordinal = start + i * (2 * n - i - 1) // 2 + (j - i)
             replay.append((ordinal, first, second, row))
-        self._replayed_cache_count = cached
+        self.replayed_cache_count = cached
         self.replay = sorted(replay)
 
     def __iter__(self) -> Iterator[FolderComparisonResult]:
@@ -97,7 +97,7 @@ class ComparisonPlan:
         for _, first, second, row in self.replay:
             yield self.engine._clone_cached_result(row, first, second)
         self.engine.last_run_stats = ComparisonRunStats(
-            self.total, self._replayed_cache_count, 0, self.total - self._replayed_cache_count
+            self.total, self.replayed_cache_count, 0, self.total - self.replayed_cache_count
         )
 
     def results(

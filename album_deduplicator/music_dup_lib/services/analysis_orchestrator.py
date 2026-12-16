@@ -88,9 +88,6 @@ class AnalysisOrchestrator:
         self._emit(progress_handler, "scan", "סריקה הושלמה", len(options.folders) or 1, len(options.folders) or 1)
 
         cached_results_map = {}
-        if not options.force_rescan and not options.clear_cache:
-            cached_results_map = self.data_store.load_comparison_results(cache_profile=hash_strategy)
-
         # For a single prediction batch the existing list path is already bounded.
         n = len(scanned_folders)
 
@@ -99,6 +96,8 @@ class AnalysisOrchestrator:
 
         progress_interval = 1
         if n * (n - 1) // 2 <= config.ML_PREDICTION_BATCH_SIZE:
+            if not options.force_rescan and not options.clear_cache:
+                cached_results_map = self.data_store.load_comparison_results(cache_profile=hash_strategy)
             comparison_results = comparison_engine.find_similar_folders(
                 scanned_folders,
                 progress_callback=report_match if progress_handler else None,
@@ -123,9 +122,12 @@ class AnalysisOrchestrator:
             use_gemini=options.gemini_enabled,
             gemini_api_key=options.gemini_api_key,
         )
-        fingerprint = None
+        fingerprint = completed_scan = None
         if isinstance(comparison_results, ComparisonPlan):
-            fingerprint = prepare_repeat(self._completed_scan, comparison_results, options, scoring_service)
+            fingerprint, completed_scan = prepare_repeat(
+                self._completed_scan, comparison_results, options, scoring_service, self.data_store, hash_strategy
+            )
+            cached_results_map = comparison_results.cache
         cache_updates = []
 
         def collect_update(entry: FolderComparisonResult) -> None:
@@ -150,16 +152,25 @@ class AnalysisOrchestrator:
             progress_interval=progress_interval,
         )
 
+        written_digest = None
         if cache_updates:
-            self.data_store.save_comparison_results(
+            # A projected map is never a valid base for persistence.
+            if completed_scan is not None:
+                cached_results_map = self.data_store.load_comparison_results(cache_profile=hash_strategy)
+                completed_scan = fingerprint = None
+            extra = {"with_digest": True} if fingerprint and type(self.data_store) is DataStore else {}
+            written_digest = self.data_store.save_comparison_results(
                 cache_updates,
                 cache_profile=hash_strategy,
                 existing_results_map=cached_results_map,
+                **extra,
             )
 
-        completed_scan = None
-        if isinstance(comparison_results, ComparisonPlan):
-            completed_scan = CompletedScan.after_scoring(fingerprint, comparison_results, cache_updates)
+        if isinstance(comparison_results, ComparisonPlan) and completed_scan is None:
+            completed_scan = CompletedScan.after_scoring(
+                fingerprint, comparison_results, cache_updates,
+                written_digest, scoring_service,
+            )
         # Release pair and feature caches before constructing the review graph.
         del comparison_results, comparison_engine, scoring_service, cache_updates, cached_results_map
         recommendation_service = RecommendationService(

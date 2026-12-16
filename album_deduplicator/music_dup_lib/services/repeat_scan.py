@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from .. import config
 from ..core.comparison_plan import ComparisonPlan
+from ..core.data_store import DataStore
 from ..models import FileInfo, FolderInfo
 
 if TYPE_CHECKING:
@@ -37,27 +38,36 @@ def _limit(total: int) -> int:
 class CompletedScan:
     inputs: bytes
     keys: frozenset[frozenset[str]]
+    file_digest: bytes | None = None
+    review_rows: dict[frozenset[str], FolderComparisonResult] | None = None
+    cached_count: int = 0
 
     @classmethod
     def after_scoring(
-        cls, inputs: bytes | None, plan: ComparisonPlan, updates: list[FolderComparisonResult]
+        cls, inputs: bytes | None, plan: ComparisonPlan, updates: list[FolderComparisonResult],
+        written_digest: bytes | None, scoring: ScoringService,
     ) -> CompletedScan | None:
         if not inputs or not plan.complete or len(plan.cache) + len(updates) > _limit(len(plan)):
             return None
         # These keys must be present on disk on the next run. Failed writes,
         # removals, unrelated cache edits and profile changes invalidate reuse.
-        keys = frozenset(plan.cache).union(
-            frozenset((str(row.folder1_path), str(row.folder2_path))) for row in updates
-        )
+        merged = plan.cache.copy()
+        for row in updates:
+            merged[frozenset((str(row.folder1_path), str(row.folder2_path)))] = row
+        keys = frozenset(merged)
+        if written_digest and len(keys) >= 1024:
+            # Only the rows needed by the next scoring pass survive. Use
+            # exactly the same ordering, repair and eligibility checks as
+            # a replay from disk. Never keep another full comparison map.
+            plan.cache = merged
+            plan.reuse_rejections(scoring.cached_below_review)
+            if plan.replay is not None and len(plan.replay) <= 1024:
+                rows = {frozenset((str(a), str(b))): row for _, a, b, row in plan.replay}
+                return cls(inputs, keys, written_digest, rows, plan.replayed_cache_count)
         return cls(inputs, keys)
 
 
-def prepare_repeat(
-    previous: CompletedScan | None,
-    plan: ComparisonPlan,
-    options: AnalysisOptions,
-    scoring: ScoringService,
-) -> bytes | None:
+def _fingerprint(plan: ComparisonPlan, options: AnalysisOptions, scoring: ScoringService) -> bytes | None:
     model = scoring.ml_model
     model_digest = getattr(model, "model_digest", None)
     if (
@@ -103,7 +113,38 @@ def prepare_repeat(
                 digest.update(marshal.dumps(inputs, 2))
             except (TypeError, ValueError, OverflowError):
                 return None
-    fingerprint = digest.digest()
+    return digest.digest()
+
+
+def prepare_repeat(
+    previous: CompletedScan | None,
+    plan: ComparisonPlan,
+    options: AnalysisOptions,
+    scoring: ScoringService,
+    store: DataStore,
+    profile: str,
+) -> tuple[bytes | None, CompletedScan | None]:
+    """Load complete cache rows unless a verified sparse projection is sufficient."""
+    if options.force_rescan or options.clear_cache:
+        return None, None
+    can_check_file = (
+        previous is not None
+        and previous.file_digest is not None
+        and previous.review_rows is not None
+        and type(store) is DataStore
+    )
+    fingerprint = _fingerprint(plan, options, scoring) if can_check_file else None
+    if (can_check_file and previous.inputs == fingerprint
+            and store.comparison_file_matches(previous.file_digest)):
+        plan.cache = previous.review_rows
+        plan.reuse_rejections(scoring.cached_below_review)
+        if plan.replay is not None:
+            plan.replayed_cache_count = previous.cached_count
+            return fingerprint, previous
+
+    plan.cache = store.load_comparison_results(cache_profile=profile)
+    if not can_check_file:
+        fingerprint = _fingerprint(plan, options, scoring)
     if previous and previous.inputs == fingerprint and plan.cache.keys() == previous.keys:
         plan.reuse_rejections(scoring.cached_below_review)
-    return fingerprint
+    return fingerprint, None

@@ -235,3 +235,54 @@ def test_replay_checks_current_scores_and_keeps_cache_repairs(monkeypatch):
     assert (Path("1"), Path("4")) in captured
     assert store.cache[frozenset(("1", "7"))].folder1_path == Path("1")
     assert result == AnalysisOrchestrator(store).run(AnalysisOptions([]))
+
+
+def test_compact_replay_checks_bytes_including_scores_and_does_not_replace_full_cache(monkeypatch, tmp_path):
+    import os
+    import pickletools
+    import struct
+    from music_dup_lib.core.data_store import DataStore
+
+    folders = {}
+    for i in range(120):
+        path = Path(str(i))
+        files = [FileInfo("f", path / "f", ".flac", 1.0)]
+        folders[path] = FolderInfo(path, path.name, "root", files=files)
+    monkeypatch.setattr(FolderScanner, "scan_folders", lambda *_: folders)
+    monkeypatch.setattr(
+        ComparisonEngine, "compare_two_folders", lambda self, a, b: FolderComparisonResult(a.path, b.path)
+    )
+    install_model(monkeypatch, lambda self, rows: [
+        100.0 if a.path.name == "0" else 50.0 if int(a.path.name) < 10 else 0.0
+        for a, b, _ in rows
+    ])
+    monkeypatch.setattr(MLSimilarityModel, "model_digest", b"first", raising=False)
+    path = tmp_path / "pairs.pkl"
+    store = DataStore(tmp_path / "folders.json", path)
+    runner = AnalysisOrchestrator(store)
+    initial = runner.run(AnalysisOptions([]))
+    assert len(initial.pairs) == 119
+    assert len(runner._completed_scan.review_rows) == 119
+    full = store.load_comparison_results()
+    assert len(full) == 1145
+    with monkeypatch.context() as m:
+        def unexpected(*args, **kwargs):
+            raise AssertionError("an unchanged, verified file should not be unpacked or rewritten")
+        m.setattr(store, "load_comparison_results", unexpected)
+        m.setattr(store, "save_comparison_results", unexpected)
+        assert runner.run(AnalysisOptions([])) == initial
+        assert runner.run(AnalysisOptions([])) == initial
+
+    # Change one cached score while preserving the original timestamp and size.
+    before = path.stat()
+    payload = bytearray(path.read_bytes())
+    pos = next(p for op, value, p in pickletools.genops(bytes(payload)) if op.name == "BINFLOAT" and value == 50.0)
+    struct.pack_into(">d", payload, pos + 1, 100.0)
+    path.write_bytes(payload)
+    full[frozenset(("1", "2"))].ml_similarity_score = 100.0
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_size == before.st_size
+    actual = runner.run(AnalysisOptions([]))
+    assert len(actual.pairs) == 120
+    assert actual == AnalysisOrchestrator(store).run(AnalysisOptions([]))
+    assert store.load_comparison_results() == full
