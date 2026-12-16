@@ -103,6 +103,8 @@ class SessionStore:
         self._decision_store = decision_store or UserDecisionStore()
         self.gemini_settings_store = GeminiSettingsStore()
         self.feedback_logger = UserFeedbackLogger()
+        # One orchestrator shares a read-modify-write cache across sessions.
+        self._analysis_lock = threading.Lock()
         self._lock = threading.Lock()
 
     def create_session(self, options: AnalysisOptions) -> SessionState:
@@ -129,10 +131,11 @@ class SessionStore:
             session.status = "running"
         self._push_event(session, "status", {"status": "running"})
         try:
-            snapshot = self._orchestrator.run(
-                session.options,
-                progress_handler=DisplayProgress(lambda event: self._handle_progress(session, event)),
-            )
+            with self._analysis_lock:
+                snapshot = self._orchestrator.run(
+                    session.options,
+                    progress_handler=DisplayProgress(lambda event: self._handle_progress(session, event)),
+                )
             decisions = {
                 cluster_id: cluster.recommended_keeper_id if cluster.confidence_bucket == "safe" else None
                 for cluster_id, cluster in snapshot.clusters.items()

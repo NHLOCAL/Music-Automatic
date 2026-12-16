@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, startTransition } from "react";
+import { useRef, useLayoutEffect, useState, useEffect, useCallback, startTransition } from "react";
 import * as api from "../api";
 import { clusterMatchesReviewTab, getActiveKeeperId, hasExplicitKeeperDecision } from "../utils";
 
@@ -82,7 +82,20 @@ export function useDeduplicator() {
     setSessionIdState(nextSessionId);
     writeStoredSessionId(nextSessionId);
   }, []);
-  const refreshData = useCallback(async (sid, tab) => {
+  const revision = useRef(0);
+  const decisionQueue = useRef(Promise.resolve());
+  const view = useRef(null);
+  useLayoutEffect(() => {
+    view.current = { sessionId, selectedTab };
+    return () => {
+      revision.current += 1;
+      view.current = null;
+    };
+  }, [sessionId, selectedTab]);
+
+  const refreshData = useCallback(async (sid, tab = view.current?.selectedTab) => {
+    if (sid !== view.current?.sessionId || tab !== view.current?.selectedTab) return;
+    const request = ++revision.current;
     try {
       // The all bucket is already required for decisions and the final
       // preview. Its order matches every server-side bucket filter.
@@ -91,6 +104,7 @@ export function useDeduplicator() {
         api.getClusters(sid, "all"),
         api.getDeletePreview(sid),
       ]);
+      if (request !== revision.current) return;
       const fullClusters = clustersData.clusters ?? [];
       const visibleClusters = fullClusters.filter((cluster) => clusterMatchesReviewTab(cluster, tab));
       startTransition(() => {
@@ -118,7 +132,7 @@ export function useDeduplicator() {
         setSelectedClusterId(prev => visibleClusters.some(c => c.cluster_id === prev) ? prev : visibleClusters[0]?.cluster_id ?? null);
       });
     } catch (err) {
-      setError(err.message);
+      if (request === revision.current) setError(err.message);
     }
   }, []);
   useEffect(() => {
@@ -196,6 +210,8 @@ export function useDeduplicator() {
     const visibleFolderIds = cluster
       ? cluster.albums.filter((album) => !album.is_deleted).map((album) => album.folder_id)
       : [];
+    const decisionView = view.current;
+    revision.current += 1;
     const nextDecisions = { ...decisions, [clusterId]: keeperId };
     let nextDeleteFolderIds = [];
     if (keeperId) {
@@ -225,7 +241,15 @@ export function useDeduplicator() {
           delete_folder_ids: kid ? (nextDeleteSelections[cid] ?? []) : [],
         })),
       };
-      const nextPreview = await api.updateDecisions(sessionId, payload);
+      const write = decisionQueue.current.then(() => api.updateDecisions(sessionId, payload));
+      decisionQueue.current = write.catch(() => {});
+      const queued = decisionQueue.current;
+      const nextPreview = await write;
+      if (queued !== decisionQueue.current) return;
+      if (decisionView !== view.current) {
+        if (sessionId === view.current?.sessionId) await refreshData(sessionId, view.current.selectedTab);
+        return;
+      }
       setPreview(nextPreview);
       await refreshData(sessionId, selectedTab);
     } catch (err) {

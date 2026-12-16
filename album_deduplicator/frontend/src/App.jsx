@@ -222,7 +222,7 @@ function AppContent() {
     try {
       const execution = await api.executeDelete(d.sessionId, targetIds);
       setDeleteAttemptResults((prev) => mergeDeleteAttemptResults(prev, execution.results));
-      await d.refreshData(d.sessionId, d.selectedTab);
+      await d.refreshData(d.sessionId);
       await refreshFeedbackSummary();
       if(appView === "finalize") setAppView("review"); // Return to IDE mode after mass delete
     } catch (err) {

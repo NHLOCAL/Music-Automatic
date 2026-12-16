@@ -64,3 +64,31 @@ def test_unchanged_comparisons_are_not_rewritten(tmp_path, monkeypatch):
         folders = dict(reversed(list(folders.items())))
         orchestrator.run(options)
         assert save.call_count == 2
+
+
+def test_forced_scan_without_hits_replaces_stale_hash_matches(tmp_path, monkeypatch):
+    from music_dup_lib import config
+    from music_dup_lib.core.comparison_engine import ComparisonEngine
+    from music_dup_lib.external.ml_similarity_model import MLSimilarityModel
+    from music_dup_lib.models import FolderComparisonResult
+
+    store = DataStore(tmp_path / "folders.json", tmp_path / "pairs.pkl")
+    runner = AnalysisOrchestrator(store)
+    paths = [tmp_path / "A", tmp_path / "B"]
+    folders = {p: FolderInfo(p, p.name, "root", files=[FileInfo("f", p / "f", ".mp3", 1.0,
+               file_hash="same")], file_hashes_present=True) for p in paths}
+    monkeypatch.setattr(FolderScanner, "scan_folders", lambda *_: folders)
+    assert runner.run(AnalysisOptions([tmp_path])).pairs
+    folders[paths[1]].files[0].file_hash = "different"
+    monkeypatch.setattr(ComparisonEngine, "compare_two_folders", lambda *_: FolderComparisonResult(*paths))
+    monkeypatch.setattr(MLSimilarityModel, "predict_similarities_for_pairs", lambda *_: [0.0])
+    assert not runner.run(AnalysisOptions([tmp_path], force_rescan=True)).pairs
+    assert not runner.run(AnalysisOptions([tmp_path])).pairs
+
+    unrelated = tmp_path / "other.pkl"
+    unrelated.write_bytes(b"untouched")
+    monkeypatch.setattr(config, "COMPARISON_RESULTS_CACHE_FILE", unrelated)
+    store.save_comparison_results([FolderComparisonResult(*paths, is_identical_by_hash=True)])
+    runner.run(AnalysisOptions([tmp_path], clear_cache=True))
+    assert unrelated.read_bytes() == b"untouched"
+    assert not store.load_comparison_results()

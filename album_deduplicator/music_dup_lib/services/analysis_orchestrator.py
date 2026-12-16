@@ -68,8 +68,10 @@ class AnalysisOrchestrator:
 
     def run(self, options: AnalysisOptions, progress_handler: Optional[ProgressHandler] = None) -> AnalysisSnapshot:
         self._emit(progress_handler, "setup", "מכין ניתוח", 0, 1)
-        if options.clear_cache and config.COMPARISON_RESULTS_CACHE_FILE.exists():
-            config.COMPARISON_RESULTS_CACHE_FILE.unlink()
+        if options.clear_cache:
+            cache_file = getattr(self.data_store, "comparison_cache_file", None)
+            if cache_file is not None:
+                cache_file.unlink(missing_ok=True)
 
         hash_strategy = self._hash_strategy_for_options(options)
         file_processor = FileProcessor(
@@ -153,7 +155,9 @@ class AnalysisOrchestrator:
         )
 
         written_digest = None
-        if cache_updates:
+        # A forced scan replaces the previous comparison set, even when
+        # every former match is now below the cache threshold.
+        if cache_updates or options.force_rescan:
             # A projected map is never a valid base for persistence.
             if completed_scan is not None:
                 cached_results_map = self.data_store.load_comparison_results(cache_profile=hash_strategy)
