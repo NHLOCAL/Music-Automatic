@@ -146,8 +146,10 @@ class MLSimilarityModel:
         if not isinstance(set1, set) or not isinstance(set2, set):
             logger.warning(f"Jaccard index calculation received non-set types: {type(set1)}, {type(set2)}")
             return 0.0
-        if not set1 and not set2:
-            return 1.0
+        if not set1 or not set2:
+            return 1.0 if not set1 and not set2 else 0.0
+        if len(set1) == len(set2) == 1:
+            return 1.0 if set1 == set2 else 0.0
         intersection_len = len(set1.intersection(set2))
         union_len = len(set1) + len(set2) - intersection_len
         return intersection_len / union_len if union_len > 0 else 0.0
@@ -335,6 +337,23 @@ class MLSimilarityModel:
         feature_rows: List[List[float]] = []
         feature_indexes: List[int] = []
 
+        def predict_batch() -> bool:
+            matrix = np.asarray(feature_rows, dtype=np.float64)
+            if not np.isfinite(matrix).all():
+                logger.warning("Non-finite values found in ML features. Replacing them with 0.0 before prediction.")
+                np.nan_to_num(matrix, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            try:
+                predictions = np.asarray(self.model.predict(matrix), dtype=np.float64)
+                clipped = np.clip(predictions, 0.0, 100.0)
+                for row_index, score in zip(feature_indexes, clipped.tolist()):
+                    scores[row_index] = float(score)
+            except Exception as e:
+                logger.error("Error during ML batch prediction: %s", e, exc_info=True)
+                return False
+            feature_indexes.clear()
+            feature_rows.clear()
+            return True
+
         for index, (folder1_info, folder2_info, comparison_result) in enumerate(pair_inputs):
             feature_vector = self._build_feature_vector(folder1_info, folder2_info, comparison_result)
             if feature_vector is None:
@@ -347,26 +366,13 @@ class MLSimilarityModel:
             feature_rows.append(feature_vector)
             feature_indexes.append(index)
 
-        if not feature_rows:
-            return scores
+            # Batch by valid rows (not input offsets). A missing feature
+            # never shifts predictions or changes a subsequent batch boundary.
+            if len(feature_rows) == self.prediction_batch_size and not predict_batch():
+                return scores
 
-        features_matrix = np.asarray(feature_rows, dtype=np.float64)
-        if not np.isfinite(features_matrix).all():
-            logger.warning("Non-finite values found in ML features. Replacing them with 0.0 before prediction.")
-            features_matrix = np.nan_to_num(features_matrix, nan=0.0, posinf=0.0, neginf=0.0)
-
-        try:
-            for start in range(0, len(feature_indexes), self.prediction_batch_size):
-                stop = start + self.prediction_batch_size
-                batch_indexes = feature_indexes[start:stop]
-                batch_matrix = features_matrix[start:stop]
-                batch_predictions = np.asarray(self.model.predict(batch_matrix), dtype=np.float64)
-                batch_predictions = np.clip(batch_predictions, 0.0, 100.0)
-                for row_index, predicted_score in zip(batch_indexes, batch_predictions.tolist()):
-                    scores[row_index] = float(predicted_score)
-        except Exception as e:
-            logger.error("Error during ML batch prediction: %s", e, exc_info=True)
-
+        if feature_rows:
+            predict_batch()
         return scores
 
     def predict_similarity_for_pair(self,

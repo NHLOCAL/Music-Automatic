@@ -51,6 +51,19 @@ class ComparisonEngine:
             'folder_name': self.weights.get('folder_name', config.SIMILARITY_WEIGHTS.get('folder_name',0)) * 0.5
         }
         self.total_base_weight = sum(self.weights.values())
+        # All of these fields are numeric on every non-identical pair. Keep
+        # configuration order and sequential additions for exact rounding.
+        numeric = {
+            "file_hash", "file_size", "filename", "title", "album", "artist",
+            "albumartist", "folder_name", "album_art_hash", "duration", "other_files_similarity",
+        }
+        self._weighted_fields = [(k, w) for k, w in self.weights.items() if k in numeric]
+        self._boost_fields = [(k, w) for k, w in self._boost_weights.items() if w > 0]
+        self._numeric_weight = self._boost_weight = 0.0
+        for _, weight in self._weighted_fields:
+            self._numeric_weight += weight
+        for _, weight in self._boost_fields:
+            self._boost_weight += weight
         self._prepared_folder_cache: Dict[Path, PreparedFolderComparisonData] = {}
         self.last_run_stats = ComparisonRunStats()
         logger.info(f"Comparison Engine initialized. Hashing enabled: {self.enable_hashing}")
@@ -273,7 +286,7 @@ class ComparisonEngine:
             file2 = prepared_file2.file_info
             s1, s2 = file1.size_mb, file2.size_mb
             if s1 > 0 and s2 > 0:
-                ratio = min(s1, s2) / max(s1, s2)
+                ratio = s1 / s2 if s1 <= s2 else s2 / s1
                 size_similarity_sum += 1.0 if ratio >= 0.95 else ratio * ratio
             # Names are normalized once. Avoid filling the shared LRU with
             # unique per-track pairs that evict repeated artist/album values.
@@ -299,8 +312,8 @@ class ComparisonEngine:
                     album_sim_sum += cached_string_similarity(file1.album, file2.album)
             d1, d2 = file1.duration, file2.duration
             if d1 is not None and d2 is not None and d1 > 0 and d2 > 0:
-                 ratio = min(d1, d2) / max(d1, d2)
-                 duration_sim_sum += 1.0 if ratio >= 0.97 else (ratio * ratio if ratio > 0.8 else 0.0)
+                ratio = d1 / d2 if d1 <= d2 else d2 / d1
+                duration_sim_sum += 1.0 if ratio >= 0.97 else (ratio * ratio if ratio > 0.8 else 0.0)
             elif d1 is not None or d2 is not None :
                 duration_sim_sum += 0.0
             for key, value1 in prepared_file1.comparable_tags.items():
@@ -319,25 +332,11 @@ class ComparisonEngine:
         }
         similarity_scores['additional_metadata_details'] = additional_metadata_scores # This is Dict[str, float]
         weighted_score_sum = 0.0
-        current_total_weight = 0.0
-        for param, weight in self.weights.items():
-             score_value = similarity_scores.get(param) # Can be float or Dict for 'additional_metadata_details'
-             if score_value is not None and isinstance(score_value, (float, int)): # Process only numeric scores here
-                 weighted_score_sum += score_value * weight
-                 current_total_weight += weight
-             elif param == 'file_hash' and not self.enable_hashing:
-                 pass
-             elif param != 'additional_metadata_details' and score_value is None and logger.isEnabledFor(logging.DEBUG): # Log only if not the special details dict
-                 logger.debug(f"Weight defined for '{param}' but score not found in similarity_scores for pair {folder1.path.name} vs {folder2.path.name}. Skipping this weight.")
-        # Handle 'additional_metadata_details' separately as its value in similarity_scores is a dict
-        add_meta_details_dict = similarity_scores.get('additional_metadata_details')
-        if isinstance(add_meta_details_dict, dict):
-            additional_metadata_weighted_sum = sum(
-                score * config.SIMILARITY_WEIGHTS['additional_metadata_field_weight']
-                for score in add_meta_details_dict.values() if isinstance(score, (float, int))
-            )
-            weighted_score_sum += additional_metadata_weighted_sum
-            current_total_weight += len(add_meta_details_dict) * config.SIMILARITY_WEIGHTS['additional_metadata_field_weight']
+        for param, weight in self._weighted_fields:
+            weighted_score_sum += similarity_scores[param] * weight
+        metadata_weight = config.SIMILARITY_WEIGHTS["additional_metadata_field_weight"]
+        weighted_score_sum += sum(score * metadata_weight for score in additional_metadata_scores.values())
+        current_total_weight = self._numeric_weight + len(additional_metadata_scores) * metadata_weight
         final_weighted_score = (weighted_score_sum / current_total_weight) * 100 if current_total_weight > 0 else 0.0
         is_identical_by_hash = False # This refers to music files, determined earlier if hash_similarity == 1.0
         file_hash_score_for_boost_check = similarity_scores.get('file_hash', 0.0 if self.enable_hashing else 1.0)
@@ -345,14 +344,10 @@ class ComparisonEngine:
             file_hash_score_for_boost_check = 0.0
         if file_hash_score_for_boost_check < 0.9:
             metadata_strength_score_sum = 0.0
-            metadata_strength_weight_sum = 0.0
-            for field, weight in self._boost_weights.items():
-                field_score = similarity_scores.get(field)
-                if isinstance(field_score, (float, int)) and weight > 0:
-                    metadata_strength_score_sum += field_score * weight
-                    metadata_strength_weight_sum += weight
-            if metadata_strength_weight_sum > 0:
-                avg_metadata_strength = (metadata_strength_score_sum / metadata_strength_weight_sum)
+            for field, weight in self._boost_fields:
+                metadata_strength_score_sum += similarity_scores[field] * weight
+            if self._boost_weight > 0:
+                avg_metadata_strength = metadata_strength_score_sum / self._boost_weight
                 if avg_metadata_strength > 0.7 and final_weighted_score < (avg_metadata_strength * 100 * 0.90):
                     target_score_based_on_metadata = avg_metadata_strength * 100
                     boost_amount = (target_score_based_on_metadata - final_weighted_score) * 0.6

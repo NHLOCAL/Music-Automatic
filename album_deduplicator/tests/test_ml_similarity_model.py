@@ -93,3 +93,34 @@ def test_feature_offsets_follow_training_schema_including_metadata():
     assert values["comp_add_meta_sim_genre"] == 1
     assert values["comp_avg_add_meta_similarity"] == .5
     assert values["comp_count_high_add_meta_similarity"] == 1
+
+
+def test_prediction_batches_are_bounded_and_keep_offsets_on_failures(monkeypatch):
+    from music_dup_lib.models import FolderInfo
+
+    model = MLSimilarityModel.__new__(MLSimilarityModel)
+    model.model_loaded = True
+    model.prediction_batch_size = 2
+    inputs, batches = [], []
+
+    def make_row(*args):
+        inputs.append(1)
+        if len(inputs) == 2:
+            return None
+        return [float(len(inputs)), np.nan, np.inf, -np.inf]
+
+    class Predictor:
+        def predict(self, matrix):
+            assert not np.any(matrix[:, 1:])
+            batches.append((len(inputs), matrix[:, 0].tolist()))
+            if len(batches) == 2:
+                raise RuntimeError("batch unavailable")
+            return matrix[:, 0]
+
+    model.model = Predictor()
+    monkeypatch.setattr(model, "_build_feature_vector", make_row)
+    a = FolderInfo(Path("A"), "A", "root")
+    b = FolderInfo(Path("B"), "B", "root")
+    row = (a, b, FolderComparisonResult(a.path, b.path))
+    assert model.predict_similarities_for_pairs([row] * 6) == [1, None, 3, None, None, None]
+    assert batches == [(3, [1.0, 3.0]), (5, [4.0, 5.0])]
