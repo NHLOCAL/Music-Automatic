@@ -1,4 +1,5 @@
 import os
+from functools import lru_cache
 from jibrish_to_hebrew import fix_jibrish, check_jibrish
 from mutagen import File
 from mutagen.easyid3 import EasyID3
@@ -117,10 +118,12 @@ class FixNames(FileManager):
             changed = False
 
             # Check if "track" exists in the title
-            if audiofile.get('title') and "track" in audiofile.get('title')[0].lower():
+            titles = audiofile.get('title')
+            title = titles[0].lower() if titles else ""
+            if "track" in title:
                 # Replace "track" with "רצועה" in the title
                 try:
-                    new_title = audiofile.get('title')[0].lower().replace("track", "רצועה")
+                    new_title = title.replace("track", "רצועה")
                     audiofile['title'] = new_title
                     print(f"Updated Title: {new_title}")
                     changed = True
@@ -129,9 +132,10 @@ class FixNames(FileManager):
                     pass
  
             # Check if "track" exists in the file name
-            if "track" in file_name.lower():
+            lowered_name = file_name.lower()
+            if "track" in lowered_name:
                 # Replace "track" with "רצועה" in the file name
-                new_file_name = file_name.lower().replace("track", "רצועה") + file_extension
+                new_file_name = lowered_name.replace("track", "רצועה") + file_extension
                 new_file_path = os.path.join(os.path.dirname(file_path), new_file_name)
                 os.rename(file_path, new_file_path)
                 print(f"Updated File Name: {new_file_path}")
@@ -148,26 +152,31 @@ class FixNames(FileManager):
     def fix_jibrish_files(self):
         '''המרת קבצים עם קידוד פגום לעברית תקינה'''
         
+        fields_to_check = ("album", "title", "artist", "albumartist", "genre")
+
+        def repair(value):
+            return fix_jibrish(value) if check_jibrish(value) else None
+
+        # Album/artist values usually recur on every track. Keep short text
+        # only for this run, never file handles or whole tag objects.
+        cached_repair = lru_cache(maxsize=512)(repair)
         for file_path in self.list_generator:
-            # Load the MP3 file
             audiofile = EasyID3(file_path)
-            
-            # Flag to track changes in the file
             changed = False
-            
-            # Define the fields to check and update
-            fields_to_check = ['album', 'title', 'artist', 'albumartist', 'genre']
-            
             for field in fields_to_check:
                 try:
-                    if field in audiofile and check_jibrish(audiofile[field][0]):
-                        new_value = fix_jibrish(audiofile[field][0])
+                    values = audiofile.get(field)
+                    if not values:
+                        continue
+                    value = values[0]
+                    new_value = cached_repair(value) if type(value) is str and len(value) <= 512 else repair(value)
+                    if new_value is not None:
                         audiofile[field] = new_value
                         print(f"Updated {field.capitalize()}: {new_value}")
                         changed = True
-                except:
-                    pass
-                
+                except Exception:
+                    continue
+
             # Save changes to the MP3 file if changes were made
             if changed:
                 audiofile.save()
