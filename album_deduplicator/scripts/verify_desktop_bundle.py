@@ -1,5 +1,7 @@
 """Install silently, then exercise installed runtime without Python on PATH."""
 import argparse
+import base64
+import hashlib
 from contextlib import ExitStack
 import json
 import os
@@ -87,6 +89,8 @@ def verify_desktop(install_dir, env, root, version):
 
 
 def main():
+    if not __debug__:
+        raise RuntimeError("Installer verification requires Python assertions")
     parser = argparse.ArgumentParser()
     parser.add_argument("--installer", type=Path)
     parser.add_argument("--installer-dir", type=Path)
@@ -102,8 +106,8 @@ def main():
         if len(installers) != 1:
             parser.error("Expected exactly one installer in installer-dir")
         args.installer = installers[0]
-        import base64, hashlib
-        digest = base64.b64encode(hashlib.sha512(args.installer.read_bytes()).digest()).decode()
+        with args.installer.open("rb") as stream:
+            digest = base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode()
         metadata = (args.installer_dir / "latest.yml").read_text(encoding="utf-8").splitlines()
         assert args.installer.name == f"Music-Automatic-{version}-setup-x64.exe"
         assert f"version: {version}" in metadata and f"sha512: {digest}" in metadata
@@ -122,8 +126,15 @@ def main():
                    ALBUM_DEDUP_USER_DATA_DIR=str(root / "user"),
                    ALBUM_DEDUP_VERSION=version)
         if args.installer:
-            install_dir = root / "installed"
-            subprocess.run([str(args.installer.resolve()), "/S", f"/D={install_dir}"],
+            command = [str(args.installer.resolve()), "/S"]
+            if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+                # Exercise the actual NSIS per-user folder on a disposable runner.
+                install_dir = Path(env["LOCALAPPDATA"]) / "Programs" / "album-deduplicator-frontend"
+                assert not install_dir.exists(), "Expected a clean Windows runner"
+            else:
+                install_dir = root / "installed"
+                command.append(f"/D={install_dir}")
+            subprocess.run(command,
                            env=env, check=True, timeout=180)
             uninstallers = list(install_dir.glob("Uninstall*.exe"))
             assert len(uninstallers) == 1, "Installed uninstaller is missing"
@@ -131,8 +142,8 @@ def main():
                              [str(uninstallers[0]), "/S", f"_?={install_dir}"],
                              env=env, timeout=120, check=True)
             executable = install_dir / "resources" / "backend" / "album-deduplicator-api.exe"
-            for relative in ("music_dup_lib/external/gemini_system_instruction.txt",):
-                assert (executable.parent / "_internal" / relative).read_bytes() == (PROJECT / relative).read_bytes(), relative
+            relative = "music_dup_lib/external/gemini_system_instruction.txt"
+            assert (executable.parent / "_internal" / relative).read_bytes() == (PROJECT / relative).read_bytes(), relative
         else:
             executable = args.backend.resolve()
         result = subprocess.run([str(executable), "--self-test"], cwd=root,
@@ -202,6 +213,11 @@ def main():
                 child.terminate()
                 child.wait(timeout=15)
         if args.installer:
+            # Exercise packaged version discovery and normal per-user data paths.
+            env.pop("ALBUM_DEDUP_VERSION")
+            env.pop("GITHUB_REF_NAME", None)
+            if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+                env.pop("ALBUM_DEDUP_USER_DATA_DIR")
             verify_desktop(install_dir, env, root, version)
         checks = "API, duplicate scan, model hash and 32 identical predictions"
         if args.installer:

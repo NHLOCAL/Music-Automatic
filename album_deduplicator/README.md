@@ -28,7 +28,7 @@
 
 ### מתקין Windows
 
-מתקין Windows כולל את Python, שרת FastAPI, מודל LightGBM ותלויות הריצה. משתמשי המתקין אינם צריכים להתקין Python או חבילות ידנית. הוראות הפיתוח הבאות מיועדות להרצה מהמקור
+מתקין Windows כולל את Python, שרת FastAPI, מודל LightGBM ותלויות הריצה. משתמשי המתקין אינם צריכים להתקין Python או חבילות ידנית. לשימוש ב־Gemini יש להזין מפתח API אישי בהגדרות המתקדמות. הוראות הפיתוח הבאות מיועדות להרצה מהמקור.
 
 ### Backend
 
@@ -109,6 +109,7 @@ python tools/benchmark_analysis.py "D:/שמע/כל המוזיקה" --report-path
 ```bash
 cd album_deduplicator/frontend
 python -m pip install -r ../requirements-build.txt
+npm ci
 npm run dist:desktop
 ```
 

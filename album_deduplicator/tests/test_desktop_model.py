@@ -5,7 +5,6 @@ import sys
 from pathlib import Path
 
 
-
 def test_desktop_model_predicts_in_isolated_backend(tmp_path):
     project = Path(__file__).resolve().parents[1]
     shutil.copytree(project / "music_dup_lib", tmp_path / "music_dup_lib", ignore=shutil.ignore_patterns("__pycache__"))
