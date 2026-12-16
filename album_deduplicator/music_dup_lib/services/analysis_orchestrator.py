@@ -172,7 +172,10 @@ class AnalysisOrchestrator:
                 written_digest, scoring_service,
             )
         # Release pair and feature caches before constructing the review graph.
-        del comparison_results, comparison_engine, scoring_service, cache_updates, cached_results_map
+        del comparison_results, comparison_engine, scoring_service
+        # Drop the callback's references without mutating a retained replay.
+        cache_updates = []
+        cached_results_map = {}
         recommendation_service = RecommendationService(
             preferred_root=options.preferred_root,
             preferred_roots=options.preferred_roots,

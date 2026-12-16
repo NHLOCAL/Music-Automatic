@@ -30,7 +30,7 @@ def albums(count):
     for i in range(count):
         rng = random.Random(i if i % 35 else i + 1)
 
-        def word():
+        def word(rng=rng):
             return "".join(rng.choices("אבגדהוזחטיכלמנסעפצקרשת", k=rng.randint(4, 22)))
 
         yield i, rng, word(), word(), word
@@ -105,7 +105,10 @@ def measure(root, kind, count):
     from music_dup_lib.core.data_store import DataStore
     from music_dup_lib.core.folder_scanner import FolderScanner
     from music_dup_lib.external.ml_similarity_model import MLSimilarityModel
-    from music_dup_lib.services.analysis_orchestrator import AnalysisOptions, AnalysisOrchestrator
+    from music_dup_lib.services.analysis_orchestrator import (
+        AnalysisOptions,
+        AnalysisOrchestrator,
+    )
 
     logging.disable(logging.WARNING)
     if not MLSimilarityModel().model_loaded:
@@ -124,17 +127,17 @@ def measure(root, kind, count):
         for state in ("cold", "repeat"):
             wall, cpu = time.perf_counter(), time.process_time()
             snapshot = runner.run(AnalysisOptions([root]))
-            times = dict(wall=time.perf_counter() - wall, cpu=time.process_time() - cpu)
+            times = {"wall": time.perf_counter() - wall, "cpu": time.process_time() - cpu}
             if state == "cold" and sys.platform == "linux":
                 import resource
                 times["peak_MiB"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
             if (snapshot.counts.folders != count or snapshot.counts.compared_pairs != count * (count - 1) // 2
                     or snapshot.warnings.ml_unavailable):
                 raise RuntimeError(snapshot.counts)
-            results[state] = dict(
-                digest=hashlib.sha256(repr(snapshot).encode()).hexdigest(),
-                retained=len(snapshot.pairs), metrics=times,
-            )
+            results[state] = {
+                "digest": hashlib.sha256(repr(snapshot).encode()).hexdigest(),
+                "retained": len(snapshot.pairs), "metrics": times,
+            }
             del snapshot
         return results
 

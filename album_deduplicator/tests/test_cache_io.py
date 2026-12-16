@@ -3,15 +3,14 @@ import pickle
 from dataclasses import fields
 from pathlib import Path
 
-from mutagen.flac import FLAC, Picture, StreamInfo
-from mutagen.id3 import APIC, ID3, TIT2
-from mutagen.mp3 import MP3
-
 from music_dup_lib import config
 from music_dup_lib.core import file_processor as processing
 from music_dup_lib.core.data_store import DataStore
 from music_dup_lib.core.folder_scanner import FolderScanner
 from music_dup_lib.models import FolderComparisonResult
+from mutagen.flac import FLAC, Picture, StreamInfo
+from mutagen.id3 import APIC, ID3, TIT2
+from mutagen.mp3 import MP3
 
 
 def test_cache_streaming_keeps_json_bytes_and_previous_files_on_failure(tmp_path):

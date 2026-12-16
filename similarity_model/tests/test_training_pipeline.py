@@ -26,6 +26,7 @@ def test_loaders_keep_exact_feature_and_label_order(tmp_path, reverse):
 
 def test_tuning_preserves_best_parameters_without_extra_full_fit(monkeypatch):
     from sklearn.model_selection import GridSearchCV
+
     from similarity_model.src import train_model_full as training
 
     x = pd.DataFrame({"first": np.arange(120), "second": np.arange(120) % 7})

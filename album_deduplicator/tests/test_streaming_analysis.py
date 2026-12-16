@@ -241,6 +241,7 @@ def test_compact_replay_checks_bytes_including_scores_and_does_not_replace_full_
     import os
     import pickletools
     import struct
+
     from music_dup_lib.core.data_store import DataStore
 
     folders = {}
