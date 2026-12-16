@@ -1,10 +1,10 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from itertools import combinations
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
+from .comparison_plan import ComparisonPlan, ComparisonRunStats
 from .. import config
 from ..models import FileInfo, FolderComparisonResult, FolderInfo
 from ..utils import cached_string_similarity, normalize_filename_for_sort
@@ -29,13 +29,6 @@ class PreparedFolderComparisonData:
     other_files_map: Dict[str, Dict[str, Any]]
     other_file_names: FrozenSet[str]
     num_files: int
-
-
-@dataclass(slots=True, frozen=True)
-class ComparisonRunStats:
-    total_pairs: int = 0
-    cached_pairs: int = 0
-    computed_pairs: int = 0
 
 
 class ComparisonEngine:
@@ -178,53 +171,18 @@ class ComparisonEngine:
         progress_callback: Optional[ComparisonProgressCallback] = None,
         cached_results_map: Optional[Dict[FrozenSet[str], FolderComparisonResult]] = None,
     ) -> List[FolderComparisonResult]:
-        logger.info(f"Starting comparison of {len(all_folders)} folders.")
-        comparison_results: List[FolderComparisonResult] = []
-        cached_results_map = cached_results_map or {}
-        folders_by_file_count: Dict[int, List[FolderInfo]] = defaultdict(list)
-        for folder in all_folders.values():
-            if folder.files:
-                folders_by_file_count[len(folder.files)].append(folder)
+        # Public API for callers that require a materialized list.
+        plan = ComparisonPlan(self, all_folders, cached_results_map or {})
+        return list(plan.results(progress_callback))
 
-        total_pairs = sum(
-            len(group) * (len(group) - 1) // 2
-            for group in folders_by_file_count.values()
-            if len(group) > 1
-        )
-        cached_pairs = 0
-        computed_pairs = 0
-
-        current_index = 0
-        for file_count in sorted(folders_by_file_count):
-            group = folders_by_file_count[file_count]
-            if len(group) < 2:
-                continue
-
-            for folder1, folder2 in combinations(group, 2):
-                current_index += 1
-                cached_result = None
-                if cached_results_map:
-                    cached_result = cached_results_map.get(frozenset((str(folder1.path), str(folder2.path))))
-                if cached_result is not None:
-                    cached_pairs += 1
-                    comparison_results.append(self._clone_cached_result(cached_result, folder1.path, folder2.path))
-                else:
-                    computed_pairs += 1
-                    comparison_result = self.compare_two_folders(folder1, folder2)
-
-                    if comparison_result:
-                        comparison_results.append(comparison_result)
-
-                if progress_callback:
-                    progress_callback(current_index, total_pairs)
-
-        self.last_run_stats = ComparisonRunStats(
-            total_pairs=total_pairs,
-            cached_pairs=cached_pairs,
-            computed_pairs=computed_pairs,
-        )
-        logger.info(f"Comparison complete. Returning {len(comparison_results)} total processed pairs for caching and further analysis.")
-        return comparison_results
+    def plan_comparisons(
+        self,
+        all_folders: Dict[Path, FolderInfo],
+        cached_results_map: Optional[Dict[FrozenSet[str], FolderComparisonResult]] = None,
+    ) -> ComparisonPlan:
+        plan = ComparisonPlan(self, all_folders, cached_results_map or {})
+        logger.info("Found %d eligible pairs in %d folders", len(plan), len(all_folders))
+        return plan
 
     def compare_two_folders(self, folder1: FolderInfo, folder2: FolderInfo) -> Optional[FolderComparisonResult]:
         prepared_folder1 = self._prepare_folder(folder1)

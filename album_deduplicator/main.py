@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from music_dup_lib import config, utils
-from music_dup_lib.services import AnalysisOptions, AnalysisOrchestrator, DeletionService
+from music_dup_lib.services import AnalysisOptions, AnalysisOrchestrator, DeletionService, DisplayProgress
 
 
 def _print_progress(event):
@@ -82,7 +82,7 @@ def main():
             gemini_enabled=args.gemini_analysis,
             disable_hash=args.disable_hash,
         ),
-        progress_handler=_print_progress,
+        progress_handler=DisplayProgress(_print_progress) if sys.stdout.isatty() else _print_progress,
     )
 
     print(

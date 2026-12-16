@@ -46,6 +46,16 @@ class AnalysisProgressEvent:
 ProgressHandler = Callable[[AnalysisProgressEvent], None]
 
 
+@dataclass(frozen=True)
+class DisplayProgress:
+    """Opt into coalescing for interactive consumers, never for profilers."""
+
+    handler: ProgressHandler
+
+    def __call__(self, event: AnalysisProgressEvent) -> None:
+        self.handler(event)
+
+
 class AnalysisOrchestrator:
     def __init__(self, data_store: Optional[DataStore] = None):
         self.data_store = data_store or DataStore(
@@ -78,17 +88,30 @@ class AnalysisOrchestrator:
         if not options.force_rescan and not options.clear_cache:
             cached_results_map = self.data_store.load_comparison_results(cache_profile=hash_strategy)
 
-        comparison_results = comparison_engine.find_similar_folders(
-            scanned_folders,
-            progress_callback=None if progress_handler is None else lambda current, total: self._emit(
-                progress_handler,
-                "matching",
-                "מאתר התאמות בין אלבומים",
-                current,
-                total,
-            ),
-            cached_results_map=cached_results_map,
-        )
+        # For a single prediction batch the existing list path is already bounded.
+        n = len(scanned_folders)
+        def report_match(current: int, total: int) -> None:
+            self._emit(progress_handler, "matching", "מאתר התאמות בין אלבומים", current, total)
+
+        progress_interval = 1
+        if n * (n - 1) // 2 <= config.ML_PREDICTION_BATCH_SIZE:
+            comparison_results = comparison_engine.find_similar_folders(
+                scanned_folders,
+                progress_callback=report_match if progress_handler else None,
+                cached_results_map=cached_results_map,
+            )
+        else:
+            comparison_results = comparison_engine.plan_comparisons(scanned_folders, cached_results_map)
+            # Group sizes completely determine eligible pairs. Keep the public
+            # per-pair callback contract, but display just the discovery total
+            # when the UI has explicitly requested coalesced progress.
+            total = len(comparison_results)
+            if total and isinstance(progress_handler, DisplayProgress):
+                report_match(total, total)
+                progress_interval = max(1, min(config.ML_PREDICTION_BATCH_SIZE, total // 1000))
+            elif progress_handler:
+                for index in range(1, total + 1):
+                    report_match(index, total)
         compared_pairs_total = len(comparison_results)
 
         scoring_service = ScoringService(
@@ -117,6 +140,7 @@ class AnalysisOrchestrator:
                 progress_handler, step, message, current, total
             ),
             cache_result_callback=collect_update,
+            progress_interval=progress_interval,
         )
 
         if cache_updates:

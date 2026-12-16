@@ -14,6 +14,7 @@ from music_dup_lib.services import (
     AnalysisProgressEvent,
     AnalysisSnapshot,
     DeletionService,
+    DisplayProgress,
     DeleteExecution,
     DeletePreview,
     UserDecisionStore,
@@ -130,7 +131,7 @@ class SessionStore:
         try:
             snapshot = self._orchestrator.run(
                 session.options,
-                progress_handler=lambda event: self._handle_progress(session, event),
+                progress_handler=DisplayProgress(lambda event: self._handle_progress(session, event)),
             )
             decisions = {
                 cluster_id: cluster.recommended_keeper_id if cluster.confidence_bucket == "safe" else None

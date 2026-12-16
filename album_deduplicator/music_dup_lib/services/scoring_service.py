@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import logging
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from .. import config
+from ..core.comparison_plan import ComparisonPlan
 from ..core.quality_analyzer import QualityAnalyzer
 from ..external.ml_similarity_model import MLSimilarityModel
 from ..models import FolderComparisonResult, FolderInfo
@@ -39,11 +41,12 @@ class ScoringService:
 
     def apply_scores(
         self,
-        comparison_results: List[FolderComparisonResult],
+        comparison_results: List[FolderComparisonResult] | ComparisonPlan,
         all_folders: Dict[Path, FolderInfo],
         cached_results_map: Dict[FrozenSet[str], FolderComparisonResult],
         progress_callback: Optional[ProgressCallback] = None,
         cache_result_callback: Optional[CacheResultCallback] = None,
+        progress_interval: int = 1,
     ) -> tuple[Dict[str, PairAnalysis], AnalysisWarnings]:
         warnings = AnalysisWarnings()
         self._calculate_quality_scores(comparison_results, all_folders, progress_callback)
@@ -75,17 +78,18 @@ class ScoringService:
         pairs: Dict[str, PairAnalysis] = {}
         folder_ids: Dict[str, str] = {}
 
-        for chunk_start in range(0, total_pairs, self.ml_model.prediction_batch_size):
-            chunk = comparison_results[chunk_start:chunk_start + self.ml_model.prediction_batch_size]
+        rows = iter(comparison_results)
+        offset = 0
+        while chunk := list(islice(rows, self.ml_model.prediction_batch_size)):
             self._populate_ml_scores_for_chunk(
                 chunk_results=chunk,
                 all_folders=all_folders,
                 cached_results_map=cached_results_map,
             )
 
-            for chunk_index, result in enumerate(chunk):
-                offset = chunk_start + chunk_index + 1
-                if progress_callback:
+            for result in chunk:
+                offset += 1
+                if progress_callback and (offset == 1 or offset == total_pairs or offset % progress_interval == 0):
                     progress_callback("scoring", "מחשב ציוני דמיון", offset, total_pairs)
 
                 folder1_info = all_folders.get(result.folder1_path)
@@ -175,7 +179,8 @@ class ScoringService:
                     )
 
                 self._release_processed_result(result)
-                comparison_results[offset - 1] = None  # type: ignore[list-item]
+                if isinstance(comparison_results, list):
+                    comparison_results[offset - 1] = None  # type: ignore[list-item]
 
         return pairs, warnings
 
@@ -268,16 +273,19 @@ class ScoringService:
 
     def _calculate_quality_scores(
         self,
-        comparison_results: List[FolderComparisonResult],
+        comparison_results: List[FolderComparisonResult] | ComparisonPlan,
         all_folders: Dict[Path, FolderInfo],
         progress_callback: Optional[ProgressCallback],
     ) -> None:
-        folders_for_quality = {
-            path
-            for result in comparison_results
-            for path in (result.folder1_path, result.folder2_path)
-            if path in all_folders
-        }
+        if isinstance(comparison_results, ComparisonPlan):
+            folders_for_quality = comparison_results.participating_paths().intersection(all_folders)
+        else:
+            folders_for_quality = {
+                path
+                for result in comparison_results
+                for path in (result.folder1_path, result.folder2_path)
+                if path in all_folders
+            }
         total = len(folders_for_quality)
         for index, folder_path in enumerate(sorted(folders_for_quality), start=1):
             if progress_callback:

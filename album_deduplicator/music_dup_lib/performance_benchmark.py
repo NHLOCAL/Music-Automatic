@@ -189,6 +189,17 @@ def run_benchmark(
         stack.enter_context(
             patch.object(
                 ComparisonEngine,
+                "plan_comparisons",
+                new=_make_timed_method(
+                    "comparison.plan_comparisons",
+                    recorder,
+                    ComparisonEngine.plan_comparisons,
+                ),
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                ComparisonEngine,
                 "find_similar_folders",
                 new=_make_timed_method(
                     "comparison.find_similar_folders",
