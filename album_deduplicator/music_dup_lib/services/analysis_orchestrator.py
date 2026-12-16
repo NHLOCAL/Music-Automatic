@@ -10,7 +10,7 @@ from ..core.comparison_engine import ComparisonEngine
 from ..core.data_store import DataStore
 from ..core.file_processor import FileProcessor
 from ..core.folder_scanner import FolderScanner
-from ..models import FolderInfo
+from ..models import FolderComparisonResult
 from .dto import AnalysisCounts, AnalysisSnapshot
 from .recommendation_service import RecommendationService
 from .scoring_service import ScoringService
@@ -80,7 +80,7 @@ class AnalysisOrchestrator:
 
         comparison_results = comparison_engine.find_similar_folders(
             scanned_folders,
-            progress_callback=lambda current, total: self._emit(
+            progress_callback=None if progress_handler is None else lambda current, total: self._emit(
                 progress_handler,
                 "matching",
                 "מאתר התאמות בין אלבומים",
@@ -97,14 +97,26 @@ class AnalysisOrchestrator:
             gemini_api_key=options.gemini_api_key,
         )
         cache_updates = []
+
+        def collect_update(entry: FolderComparisonResult) -> None:
+            if cached_results_map:
+                key = frozenset((str(entry.folder1_path), str(entry.folder2_path)))
+                previous = cached_results_map.get(key)
+                if previous == entry and (
+                    str(previous.folder1_path) == str(entry.folder1_path)
+                    and str(previous.folder2_path) == str(entry.folder2_path)
+                ):
+                    return
+            cache_updates.append(entry)
+
         pair_analyses, warnings = scoring_service.apply_scores(
             comparison_results=comparison_results,
             all_folders=scanned_folders,
             cached_results_map=cached_results_map,
-            progress_callback=lambda step, message, current, total: self._emit(
+            progress_callback=None if progress_handler is None else lambda step, message, current, total: self._emit(
                 progress_handler, step, message, current, total
             ),
-            cache_result_callback=cache_updates.append,
+            cache_result_callback=collect_update,
         )
 
         if cache_updates:
@@ -114,6 +126,8 @@ class AnalysisOrchestrator:
                 existing_results_map=cached_results_map,
             )
 
+        # Release pair and feature caches before constructing the review graph.
+        del comparison_results, comparison_engine, scoring_service, cache_updates, cached_results_map
         recommendation_service = RecommendationService(
             preferred_root=options.preferred_root,
             preferred_roots=options.preferred_roots,

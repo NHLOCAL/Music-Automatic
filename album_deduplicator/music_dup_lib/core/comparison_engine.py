@@ -42,6 +42,14 @@ class ComparisonEngine:
     def __init__(self, enable_hashing: bool = config.ENABLE_HASHING):
         self.enable_hashing = enable_hashing
         self.weights = self._get_adjusted_weights(config.SIMILARITY_WEIGHTS, enable_hashing)
+        self._boost_weights = {
+            'title': self.weights.get('title', config.SIMILARITY_WEIGHTS.get('title',0)),
+            'album': self.weights.get('album', config.SIMILARITY_WEIGHTS.get('album',0)),
+            'artist': self.weights.get('artist', config.SIMILARITY_WEIGHTS.get('artist',0)),
+            'albumartist': self.weights.get('albumartist', config.SIMILARITY_WEIGHTS.get('albumartist',0)),
+            'duration': self.weights.get('duration', config.SIMILARITY_WEIGHTS.get('duration',0)),
+            'folder_name': self.weights.get('folder_name', config.SIMILARITY_WEIGHTS.get('folder_name',0)) * 0.5
+        }
         self.total_base_weight = sum(self.weights.values())
         self._prepared_folder_cache: Dict[Path, PreparedFolderComparisonData] = {}
         self.last_run_stats = ComparisonRunStats()
@@ -194,8 +202,9 @@ class ComparisonEngine:
 
             for folder1, folder2 in combinations(group, 2):
                 current_index += 1
-                cache_key = frozenset({str(folder1.path), str(folder2.path)})
-                cached_result = cached_results_map.get(cache_key)
+                cached_result = None
+                if cached_results_map:
+                    cached_result = cached_results_map.get(frozenset((str(folder1.path), str(folder2.path))))
                 if cached_result is not None:
                     cached_pairs += 1
                     comparison_results.append(self._clone_cached_result(cached_result, folder1.path, folder2.path))
@@ -264,14 +273,7 @@ class ComparisonEngine:
             logger.debug(f"Hashing enabled, but not all music files have hashes for pair: {folder1.path.name}, {folder2.path.name}, or hash comparison not possible.")
         # If hashing is disabled entirely, 'file_hash' won't be in self.weights due to _get_adjusted_weights
         size_similarity_sum = 0.0
-        for prepared_file1, prepared_file2 in zip(files1, files2):
-            file1 = prepared_file1.file_info
-            file2 = prepared_file2.file_info
-            s1, s2 = file1.size_mb, file2.size_mb
-            if s1 > 0 and s2 > 0:
-                ratio = min(s1, s2) / max(s1, s2)
-                size_similarity_sum += 1.0 if ratio >= 0.95 else ratio * ratio
-        similarity_scores['file_size'] = size_similarity_sum / num_files if num_files > 0 else 0.0
+        similarity_scores['file_size'] = 0.0  # Reserve its original position.
         folder_name_sim = cached_string_similarity(folder1.folder_name, folder2.folder_name)
         similarity_scores['folder_name'] = folder_name_sim
         similarity_scores['album_art_hash'] = 1.0 if folder1.album_art_hash and folder1.album_art_hash == folder2.album_art_hash else 0.0
@@ -291,6 +293,10 @@ class ComparisonEngine:
         for prepared_file1, prepared_file2 in zip(files1, files2):
             file1 = prepared_file1.file_info
             file2 = prepared_file2.file_info
+            s1, s2 = file1.size_mb, file2.size_mb
+            if s1 > 0 and s2 > 0:
+                ratio = min(s1, s2) / max(s1, s2)
+                size_similarity_sum += 1.0 if ratio >= 0.95 else ratio * ratio
             fn_sim = cached_string_similarity(file1.filename, file2.filename)
             filename_sim_sum += (fn_sim * filename_adjustment)
             if file1.title and file2.title:
@@ -323,6 +329,7 @@ class ComparisonEngine:
                 value2 = prepared_file2.comparable_tags.get(key)
                 if value2 is not None and value1 == value2:
                     additional_metadata_matches[key] += 1
+        similarity_scores['file_size'] = size_similarity_sum / num_files
         similarity_scores['filename'] = filename_sim_sum / num_files if num_files > 0 else 0.0
         similarity_scores['title'] = title_sim_sum / num_files if num_files > 0 else 0.0
         similarity_scores['artist'] = artist_sim_sum / num_files if num_files > 0 else 0.0
@@ -342,7 +349,7 @@ class ComparisonEngine:
                  current_total_weight += weight
              elif param == 'file_hash' and not self.enable_hashing:
                  pass
-             elif param != 'additional_metadata_details' and score_value is None: # Log only if not the special details dict
+             elif param != 'additional_metadata_details' and score_value is None and logger.isEnabledFor(logging.DEBUG): # Log only if not the special details dict
                  logger.debug(f"Weight defined for '{param}' but score not found in similarity_scores for pair {folder1.path.name} vs {folder2.path.name}. Skipping this weight.")
         # Handle 'additional_metadata_details' separately as its value in similarity_scores is a dict
         add_meta_details_dict = similarity_scores.get('additional_metadata_details')
@@ -361,15 +368,7 @@ class ComparisonEngine:
         if file_hash_score_for_boost_check < 0.9:
             metadata_strength_score_sum = 0.0
             metadata_strength_weight_sum = 0.0
-            important_metadata_fields_for_boost = {
-                'title': self.weights.get('title', config.SIMILARITY_WEIGHTS.get('title',0)),
-                'album': self.weights.get('album', config.SIMILARITY_WEIGHTS.get('album',0)),
-                'artist': self.weights.get('artist', config.SIMILARITY_WEIGHTS.get('artist',0)),
-                'albumartist': self.weights.get('albumartist', config.SIMILARITY_WEIGHTS.get('albumartist',0)),
-                'duration': self.weights.get('duration', config.SIMILARITY_WEIGHTS.get('duration',0)),
-                'folder_name': self.weights.get('folder_name', config.SIMILARITY_WEIGHTS.get('folder_name',0)) * 0.5
-            }
-            for field, weight in important_metadata_fields_for_boost.items():
+            for field, weight in self._boost_weights.items():
                 field_score = similarity_scores.get(field)
                 if isinstance(field_score, (float, int)) and weight > 0:
                     metadata_strength_score_sum += field_score * weight

@@ -1,4 +1,5 @@
 import hashlib
+import stat
 import random
 import logging
 from pathlib import Path
@@ -66,7 +67,15 @@ class FileProcessor:
 
     def process_file(self, filepath: Path) -> Optional[FileInfo]:
 
-        if not filepath.is_file():
+        try:
+            file_stat = filepath.stat()
+        except (OSError, ValueError):
+            # Preserve Path.is_file's platform-specific handling of errors.
+            if not filepath.is_file():
+                logger.warning(f"File not found or is not a file: {filepath}")
+                return None
+            file_stat = filepath.stat()
+        if not stat.S_ISREG(file_stat.st_mode):
             logger.warning(f"File not found or is not a file: {filepath}")
             return None
 
@@ -76,11 +85,7 @@ class FileProcessor:
             return None
 
         filename = filepath.name
-        try:
-            file_size_bytes = filepath.stat().st_size
-        except OSError as e:
-            logger.error(f"Error getting file size for {filepath}: {e}")
-            file_size_bytes = 0
+        file_size_bytes = file_stat.st_size
         size_mb = file_size_bytes / (1024 * 1024) if file_size_bytes > 0 else 0.0
         file_hash = self._calculate_hash(filepath, file_size=file_size_bytes) if self.enable_hashing else None
 
@@ -118,7 +123,7 @@ class FileProcessor:
             has_lyrics=has_lyrics,
             is_lossless=is_lossless
         )
-        logger.debug(f"Processed file: {filename} -> {file_info}")
+        logger.debug("Processed file: %s -> %s", filename, file_info)
         return file_info
 
     def _extract_metadata(self, filepath: Path) -> Dict[str, Any]:
@@ -261,11 +266,9 @@ class FileProcessor:
         try:
             hasher = hashlib.sha256()
             with open(filepath, 'rb') as f:
-                while True:
-                    chunk = f.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    hasher.update(chunk)
+                buffer = memoryview(bytearray(256 * 1024))
+                while count := f.readinto(buffer):
+                    hasher.update(buffer[:count])
             return hasher.hexdigest()
         except OSError as e:
             logger.error(f"Error calculating full hash for {filepath}: {e}")

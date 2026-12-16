@@ -121,11 +121,10 @@ class DataStore:
                 f"Reusing in-memory comparison cache with {len(existing_results_map)} existing entries. "
                 f"Merging with {len(results_to_update) if isinstance(results_to_update, (list, dict)) else 'N/A'} new/updated results."
             )
-        update_map_str_keys: Dict[FrozenSet[str], FolderComparisonResult] = {}
         if isinstance(results_to_update, list):
             for res in results_to_update:
-                key = frozenset({str(res.folder1_path), str(res.folder2_path)})
-                update_map_str_keys[key] = res
+                key = frozenset((str(res.folder1_path), str(res.folder2_path)))
+                existing_results_map[key] = res
         elif isinstance(results_to_update, dict):
             for key_set, res_val in results_to_update.items():
                 if not key_set: continue
@@ -133,10 +132,9 @@ class DataStore:
                 # This conversion correctly handles both FrozenSet[Path] and FrozenSet[str]
                 # by ensuring all items become strings, satisfying the dictionary's key type.
                 str_key_set = frozenset(str(item) for item in key_set)
-                update_map_str_keys[str_key_set] = res_val
+                existing_results_map[str_key_set] = res_val
                 # --- END OF FIX ---
         
-        existing_results_map.update(update_map_str_keys)
         logger.info(f"Total comparison results after merge: {len(existing_results_map)}")
         try:
             self.comparison_cache_file.parent.mkdir(parents=True, exist_ok=True)

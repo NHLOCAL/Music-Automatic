@@ -1,4 +1,5 @@
 import logging
+from operator import itemgetter
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Set, Sequence, Tuple
 import re # Added for calculate_word_jaccard_index
@@ -42,6 +43,8 @@ class MLSimilarityModel:
         'comp_add_meta_sim_length', 'comp_add_meta_sim_date', 'comp_add_meta_sim_tracknumber', 'comp_add_meta_sim_genre', 'comp_add_meta_sim_media', 'comp_add_meta_sim_composer', 'comp_add_meta_sim_encodedby', 'comp_add_meta_sim_discnumber', 'comp_add_meta_sim_organization', 'comp_add_meta_sim_grouping', 'comp_add_meta_sim_bpm', 'comp_add_meta_sim_copyright', 'comp_add_meta_sim_barcode', 'comp_add_meta_sim_conductor', 'comp_add_meta_sim_website', 'comp_add_meta_sim_version', 'comp_add_meta_sim_compilation', 'comp_add_meta_sim_titlesort', 'comp_add_meta_sim_albumsort', 'comp_add_meta_sim_lyricist', 'comp_add_meta_sim_isrc', 'comp_add_meta_sim_author', 'comp_add_meta_sim_originaldate'
     ]
 
+    _ordered_values = staticmethod(itemgetter(*EXPECTED_FEATURE_NAMES_ORDERED))
+
     # Specific additional metadata tags the model expects, derived from the CSV header
     _EXPECTED_ADD_META_SIM_TAGS = [
         'length', 'date', 'tracknumber', 'genre', 'media', 'composer', 'encodedby', 
@@ -50,6 +53,16 @@ class MLSimilarityModel:
         'lyricist', 'isrc', 'author', 'originaldate'
     ]
 
+
+    _metadata_columns = tuple((tag, f"comp_add_meta_sim_{tag}") for tag in _EXPECTED_ADD_META_SIM_TAGS)
+    _comparison_columns = tuple((key, f"comp_{key}_similarity") for key in (
+        "file_hash", "file_size", "filename", "title", "album", "artist",
+        "albumartist", "folder_name", "album_art_hash", "duration",
+    ))
+    _stat_columns = tuple((key, f"f1_{key}", f"f2_{key}", f"diff_{key}") for key in (
+        "avg_duration", "std_duration", "min_duration", "max_duration", "total_duration",
+        "std_bitrate", "min_bitrate", "max_bitrate", "avg_other_file_size_bytes", "total_other_file_size_bytes",
+    ))
 
     def __init__(self, model_path: Path = config.ML_MODEL_FILE):
         self.model_path = model_path
@@ -114,7 +127,7 @@ class MLSimilarityModel:
         if not set1 and not set2:
             return 1.0
         intersection_len = len(set1.intersection(set2))
-        union_len = len(set1.union(set2))
+        union_len = len(set1) + len(set2) - intersection_len
         return intersection_len / union_len if union_len > 0 else 0.0
 
     def _ml_calculate_folder_stats(self, folder_info: FolderInfo) -> Dict[str, float]:
@@ -232,14 +245,12 @@ class MLSimilarityModel:
             # Folder Stats
             folder1_stats = folder1_cache["stats"]
             folder2_stats = folder2_cache["stats"]
-            for stat_key in ["avg_duration", "std_duration", "min_duration", "max_duration", "total_duration",
-                             "std_bitrate", "min_bitrate", "max_bitrate",
-                             "avg_other_file_size_bytes", "total_other_file_size_bytes"]:
+            for stat_key, first, second, difference in self._stat_columns:
                 s1_val = folder1_stats[stat_key]
                 s2_val = folder2_stats[stat_key]
-                features[f'f1_{stat_key}'] = s1_val
-                features[f'f2_{stat_key}'] = s2_val
-                features[f'diff_{stat_key}'] = abs(s1_val - s2_val)
+                features[first] = s1_val
+                features[second] = s2_val
+                features[difference] = abs(s1_val - s2_val)
                 if stat_key == "total_duration":
                     if s1_val == 0 and s2_val == 0: features['ratio_total_duration'] = 1.0
                     else: features['ratio_total_duration'] = min(s1_val, s2_val) / max(1.0, s1_val, s2_val)
@@ -260,14 +271,8 @@ class MLSimilarityModel:
             )
 
             # Quality Related Fields
-            quality_related_fields_map = {
-                field: (
-                    folder1_cache["quality_fields"].get(field),
-                    folder2_cache["quality_fields"].get(field),
-                )
-                for field in folder1_cache["quality_fields"].keys()
-            }
-            for field, (val1, val2) in quality_related_fields_map.items():
+            for field, val1 in folder1_cache["quality_fields"].items():
+                val2 = folder2_cache["quality_fields"].get(field)
                 v1 = val1 if val1 is not None else 0.0
                 v2 = val2 if val2 is not None else 0.0
                 features[f'f1_{field}'] = v1
@@ -311,12 +316,8 @@ class MLSimilarityModel:
 
             # Comparison Result Scores
             sim_scores = comparison_result.similarity_scores # This is FolderComparisonResult.similarity_scores
-            comp_feature_keys = [
-                'file_hash', 'file_size', 'filename', 'title', 'album',
-                'artist', 'albumartist', 'folder_name', 'album_art_hash', 'duration'
-            ]
-            for key in comp_feature_keys:
-                features[f'comp_{key}_similarity'] = sim_scores.get(key, 0.0)
+            for key, column in self._comparison_columns:
+                features[column] = sim_scores.get(key, 0.0)
             features['comp_other_files_similarity'] = sim_scores.get('other_files_similarity', 0.0)
             
             add_meta_details = sim_scores.get('additional_metadata_details', {})
@@ -327,15 +328,17 @@ class MLSimilarityModel:
                 features['comp_avg_add_meta_similarity'] = 0.0
                 features['comp_count_high_add_meta_similarity'] = 0.0
             
-            for meta_tag in self._EXPECTED_ADD_META_SIM_TAGS:
-                # In comparison_result.similarity_scores, additional_metadata_details stores keys like 'length', 'date' directly.
-                # The dataset feature name is 'comp_add_meta_sim_length'.
-                # So, we use `meta_tag` to lookup in `add_meta_details` and construct the feature name.
-                feature_name = f'comp_add_meta_sim_{meta_tag}'
-                features[feature_name] = add_meta_details.get(meta_tag, 0.0) if isinstance(add_meta_details, dict) else 0.0
+            if not isinstance(add_meta_details, dict):
+                add_meta_details = {}
+            for meta_tag, column in self._metadata_columns:
+                features[column] = add_meta_details.get(meta_tag, 0.0)
 
-
-            # Create ordered list of feature values
+            # Fetch the complete schema in C. Keep the original defaults and
+            # per-column diagnostics for incomplete or malformed rows.
+            try:
+                return list(map(float, self._ordered_values(features)))
+            except (KeyError, TypeError):
+                pass
             feature_values_ordered = []
             for feature_name in self.EXPECTED_FEATURE_NAMES_ORDERED:
                 # All features should now be in the `features` dict.

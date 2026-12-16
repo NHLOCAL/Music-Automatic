@@ -73,6 +73,7 @@ class ScoringService:
 
         total_pairs = len(comparison_results)
         pairs: Dict[str, PairAnalysis] = {}
+        folder_ids: Dict[str, str] = {}
 
         for chunk_start in range(0, total_pairs, self.ml_model.prediction_batch_size):
             chunk = comparison_results[chunk_start:chunk_start + self.ml_model.prediction_batch_size]
@@ -87,8 +88,6 @@ class ScoringService:
                 if progress_callback:
                     progress_callback("scoring", "מחשב ציוני דמיון", offset, total_pairs)
 
-                cache_key = frozenset({str(result.folder1_path), str(result.folder2_path)})
-                cached_result = cached_results_map.get(cache_key)
                 folder1_info = all_folders.get(result.folder1_path)
                 folder2_info = all_folders.get(result.folder2_path)
                 if not folder1_info or not folder2_info:
@@ -113,6 +112,8 @@ class ScoringService:
                 gemini_reason = None
                 gemini_error = None
                 if self._should_run_gemini(base_score, result.is_identical_by_hash):
+                    cache_key = frozenset((str(result.folder1_path), str(result.folder2_path)))
+                    cached_result = cached_results_map.get(cache_key)
                     gemini_verdict, gemini_score, gemini_reason, gemini_error = self._resolve_gemini(
                         result=result,
                         cached_result=cached_result,
@@ -146,17 +147,18 @@ class ScoringService:
                         cache_result_callback(cache_entry)
 
                 if self._should_retain_pair(result, final_score):
-                    folder_ids_sorted = sorted(
-                        [
-                            stable_id("folder", str(result.folder1_path)),
-                            stable_id("folder", str(result.folder2_path)),
-                        ]
-                    )
+                    first_path, second_path = str(result.folder1_path), str(result.folder2_path)
+                    for path in (first_path, second_path):
+                        if path not in folder_ids:
+                            folder_ids[path] = stable_id("folder", path)
+                    first_id = folder_ids[first_path]
+                    second_id = folder_ids[second_path]
+                    folder_ids_sorted = sorted((first_id, second_id))
                     pair_id = stable_id("pair", "|".join(folder_ids_sorted))
                     pairs[pair_id] = PairAnalysis(
                         pair_id=pair_id,
-                        folder1_id=stable_id("folder", str(result.folder1_path)),
-                        folder2_id=stable_id("folder", str(result.folder2_path)),
+                        folder1_id=first_id,
+                        folder2_id=second_id,
                         folder1_path=result.folder1_path,
                         folder2_path=result.folder2_path,
                         algorithmic_score=round(algorithmic_score, 4),
@@ -241,12 +243,12 @@ class ScoringService:
             if result.ml_similarity_score is not None:
                 continue
 
-            cache_key = frozenset({str(result.folder1_path), str(result.folder2_path)})
-            cached_result = cached_results_map.get(cache_key)
-            cached_ml_score = getattr(cached_result, "ml_similarity_score", None) if cached_result else None
-            if cached_ml_score is not None:
-                result.ml_similarity_score = float(cached_ml_score)
-                continue
+            if cached_results_map:
+                key = frozenset((str(result.folder1_path), str(result.folder2_path)))
+                cached_ml_score = getattr(cached_results_map.get(key), "ml_similarity_score", None)
+                if cached_ml_score is not None:
+                    result.ml_similarity_score = float(cached_ml_score)
+                    continue
 
             folder1_info = all_folders.get(result.folder1_path)
             folder2_info = all_folders.get(result.folder2_path)

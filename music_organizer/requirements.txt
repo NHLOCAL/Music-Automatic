@@ -1,3 +1,4 @@
 jibrish_to_hebrew
 mutagen
 eyed3
+rapidfuzz>=3

@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 import pandas as pd
 from typing import Dict, List, Tuple, Optional, Set, Any
-from itertools import combinations
+from itertools import combinations, islice
 from collections import defaultdict
 from sklearn.model_selection import train_test_split
 import numpy as np
@@ -120,7 +120,8 @@ def _calculate_folder_stats(folder_info: FolderInfo) -> Dict[str, float]:
 def extract_features_for_pair(
     folder1_info: FolderInfo,
     folder2_info: FolderInfo,
-    comparison_result: Optional[FolderComparisonResult]
+    comparison_result: Optional[FolderComparisonResult],
+    *, stats_cache=None,
 ) -> Optional[Dict[str, Any]]:
     features = {}
     if not folder1_info or not folder2_info: return None
@@ -147,8 +148,14 @@ def extract_features_for_pair(
     features['f2_generic_title_score'] = f2_gen_title_score
     features['diff_generic_title_score'] = abs(f1_gen_title_score - f2_gen_title_score)
 
-    folder1_stats = _calculate_folder_stats(folder1_info)
-    folder2_stats = _calculate_folder_stats(folder2_info)
+    # The dataset builder owns one immutable FolderInfo per path for this phase.
+    if stats_cache is None:
+        stats_cache = {}
+    for folder in (folder1_info, folder2_info):
+        if id(folder) not in stats_cache:
+            stats_cache[id(folder)] = _calculate_folder_stats(folder)
+    folder1_stats = stats_cache[id(folder1_info)]
+    folder2_stats = stats_cache[id(folder2_info)]
 
     for stat_key in folder1_stats.keys(): # Iterate over all stat keys
         s1_val = folder1_stats.get(stat_key, np.nan)
@@ -348,6 +355,44 @@ def _folder_info_from_dict(path_str: str, folder_dict: Dict[str, Any]) -> Folder
         lyrics_ratio=folder_dict.get('lyrics_ratio', 0.0)
     )
 
+def _score_batches(rows, model):
+    """Preserve input order and bound memory even during an exhaustive scan."""
+    rows = iter(rows)
+    while batch := list(islice(rows, model.prediction_batch_size)):
+        if model.model_loaded:
+            pending = [
+                (left, right, result) for _, left, right, result in batch
+                if result and getattr(result, "ml_similarity_score", None) is None
+            ]
+            if pending:
+                scores = model.predict_similarities_for_pairs(pending)
+                for (left, right, result), score in zip(pending, scores, strict=True):
+                    # Isolate a failing prediction just as the scalar path did.
+                    if score is None and len(pending) > 1:
+                        score = model.predict_similarity_for_pair(left, right, result)
+                    result.ml_similarity_score = score
+        yield from batch
+
+
+def _uncached_pairs(groups, folders, existing, engine):
+    index = 0
+    for paths in groups.values():
+        for first, second in combinations(paths, 2):
+            index += 1
+            key = frozenset((str(first), str(second)))
+            if key not in existing:
+                left, right = folders[first], folders[second]
+                yield (index, key), left, right, engine.compare_two_folders(left, right)
+
+
+def _cached_pairs(existing, folders):
+    for key, result in existing.items():
+        left = folders.get(result.folder1_path)
+        right = folders.get(result.folder2_path)
+        if left is not None and right is not None:
+            yield key, left, right, result
+
+
 def build_dataset(args):
     LOGS_DIR_SIM_MODEL.mkdir(parents=True, exist_ok=True)
     utils.setup_logging(args.log_level, LOGS_DIR_SIM_MODEL / "dataset_builder.log")
@@ -397,9 +442,7 @@ def build_dataset(args):
         logger.info(f"Filtering by audio file count reduced potential pairs from {original_total} to {total_pairs_to_check_after_filtering}.")
         if not args.update_comparison_cache:
             logger.warning("Full scan is enabled, but --update-comparison-cache is not. New comparison results will NOT be saved to disk.")
-        cached_pairs = set(existing_comparison_results.keys())
         new_valuable_entries = 0
-        pairs_processed = 0
         new_results_batch = {}
         root_logger = logging.getLogger()
         console_handler = None
@@ -409,51 +452,29 @@ def build_dataset(args):
                 root_logger.removeHandler(handler)
                 break
         try:
-            for file_count, folder_paths in groups_by_file_count.items():
-                if len(folder_paths) < 2:
-                    continue
-                for f1p, f2p in combinations(folder_paths, 2):
-                    pairs_processed += 1
-                    pair_key = frozenset({str(f1p), str(f2p)})
-                    if pair_key in cached_pairs:
-                        continue
-                    folder1 = all_music_folders[f1p]
-                    folder2 = all_music_folders[f2p]
-                    comp_res = comparison_engine.compare_two_folders(folder1, folder2)
-                    if comp_res:
-                        # --- MODIFICATION START ---
-                        # Calculate ML score and attach it to the result object
-                        if ml_similarity_model.model_loaded:
-                            ml_score = ml_similarity_model.predict_similarity_for_pair(folder1, folder2, comp_res)
-                            comp_res.ml_similarity_score = ml_score
-                        
-                        # Use the new helper function to get the combined score
-                        deciding_score = get_combined_deciding_score(comp_res)
-                        # --- MODIFICATION END ---
-
-                        if deciding_score >= MIN_SCORE_TO_CACHE:
-                            existing_comparison_results[pair_key] = comp_res
-                            new_valuable_entries += 1
-                            if args.update_comparison_cache:
-                                new_results_batch[pair_key] = comp_res
-                                if len(new_results_batch) >= CACHE_SAVE_BATCH_SIZE:
-                                    sys.stdout.write("\n")
-                                    logger.info(f"Saving a batch of {len(new_results_batch)} new results to cache...")
-                                    current_cache = data_store.load_comparison_results()
-                                    current_cache.update(new_results_batch)
-                                    data_store.save_comparison_results(current_cache)
-                                    new_results_batch.clear()
-                                    logger.info("Batch saved. Resuming scan...")
-                    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                    status_line = (f"{now_str} - [Full Scan] Checked pair {pairs_processed}/{total_pairs_to_check_after_filtering} | " f"Found valuable new entries: {new_valuable_entries}")
-                    sys.stdout.write(f"\r{status_line}   ")
-                    sys.stdout.flush()
+            rows = _uncached_pairs(groups_by_file_count, all_music_folders, existing_comparison_results, comparison_engine)
+            for (pairs_processed, pair_key), _, _, comp_res in _score_batches(rows, ml_similarity_model):
+                if comp_res:
+                    deciding_score = get_combined_deciding_score(comp_res)
+                    if deciding_score >= MIN_SCORE_TO_CACHE:
+                        existing_comparison_results[pair_key] = comp_res
+                        new_valuable_entries += 1
+                        if args.update_comparison_cache:
+                            new_results_batch[pair_key] = comp_res
+                            if len(new_results_batch) >= CACHE_SAVE_BATCH_SIZE:
+                                sys.stdout.write("\n")
+                                logger.info(f"Saving a batch of {len(new_results_batch)} new results to cache...")
+                                data_store.save_comparison_results(new_results_batch)
+                                new_results_batch.clear()
+                                logger.info("Batch saved. Resuming scan...")
+                now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                status_line = (f"{now_str} - [Full Scan] Checked pair {pairs_processed}/{total_pairs_to_check_after_filtering} | " f"Found valuable new entries: {new_valuable_entries}")
+                sys.stdout.write(f"\r{status_line}   ")
+                sys.stdout.flush()
             sys.stdout.write('\n'); sys.stdout.flush()
             if args.update_comparison_cache and new_results_batch:
                 logger.info(f"Saving final batch of {len(new_results_batch)} new results to cache...")
-                current_cache = data_store.load_comparison_results()
-                current_cache.update(new_results_batch)
-                data_store.save_comparison_results(current_cache)
+                data_store.save_comparison_results(new_results_batch)
                 logger.info("Final batch saved.")
         finally:
             if console_handler:
@@ -464,22 +485,10 @@ def build_dataset(args):
     processed_pairs = set()
     positive_pairs, hard_negative_pairs_from_cache, easy_negative_pairs_from_cache, gemini_candidates_new = [], [], [], []
     logger.info("Phase 1: Categorizing pairs from existing comparison cache...")
-    for pair_key, comp_res in existing_comparison_results.items():
-        processed_pairs.add(pair_key)
-        f1p, f2p = comp_res.folder1_path, comp_res.folder2_path
-        if f1p not in all_music_folders or f2p not in all_music_folders: continue
-        folder1, folder2 = all_music_folders[f1p], all_music_folders[f2p]
-
-        # --- MODIFICATION START ---
-        # Ensure ML score is present on comp_res if possible (might have been added in a previous run)
-        if (not hasattr(comp_res, 'ml_similarity_score') or comp_res.ml_similarity_score is None) and ml_similarity_model.model_loaded:
-            ml_score = ml_similarity_model.predict_similarity_for_pair(folder1, folder2, comp_res)
-            comp_res.ml_similarity_score = ml_score
-        
-        # Use the new helper function for all decisions
+    processed_pairs.update(existing_comparison_results)
+    rows = _cached_pairs(existing_comparison_results, all_music_folders)
+    for _, folder1, folder2, comp_res in _score_batches(rows, ml_similarity_model):
         deciding_score = get_combined_deciding_score(comp_res)
-        # --- MODIFICATION END ---
-        
         if deciding_score >= HIGH_CERTAINTY_THRESHOLD or comp_res.gemini_verdict == 'duplicate':
             label = DEFINITE_DUPLICATE_LABEL if comp_res.gemini_verdict != 'duplicate' else comp_res.gemini_similarity_score
             label_source = 'gemini_cached' if comp_res.gemini_verdict == 'duplicate' else 'combined_high_certainty'
@@ -563,11 +572,12 @@ def build_dataset(args):
     logger.info(f"Total labeled pairs for dataset: {len(all_labeled_pairs)} (Positives: {len(positive_pairs)}, Negatives: {len(final_negative_pairs)}, Gemini-processed: {len(gemini_processed_pairs)})")
 
     dataset_rows = []
+    stats_cache = {}
     for f1, f2, res, label, source in all_labeled_pairs:
         if label is None:
             logger.warning(f"Skipping pair {f1.path.name} vs {f2.path.name} due to None label (source: {source}).")
             continue
-        features = extract_features_for_pair(f1, f2, res)
+        features = extract_features_for_pair(f1, f2, res, stats_cache=stats_cache)
         if features:
             features['target_label'] = label
             features['label_source'] = source

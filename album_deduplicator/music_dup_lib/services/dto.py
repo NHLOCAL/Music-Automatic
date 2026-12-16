@@ -48,7 +48,7 @@ class AlbumSummary:
     preferred_root_rank: Optional[int] = None
 
 
-@dataclass
+@dataclass(slots=True)
 class PairAnalysis:
     pair_id: str
     folder1_id: str

@@ -35,7 +35,7 @@ function formatClusterListCount(count) {
   return count === 1 ? "פריט אחד" : `${count} פריטים`;
 }
 
-export function ClusterList({ clusters, selectedClusterId, setSelectedClusterId, decisions, selectedTab, setSelectedTab }) {
+export const ClusterList = React.memo(function ClusterList({ clusters, selectedClusterId, setSelectedClusterId, decisions, selectedTab, setSelectedTab }) {
   const [manualOrderIds, setManualOrderIds] = useState([]);
   const filteredClusters = useMemo(
     () => clusters.filter((cluster) => clusterMatchesReviewTab(cluster, selectedTab)),
@@ -64,9 +64,9 @@ export function ClusterList({ clusters, selectedClusterId, setSelectedClusterId,
   const sortByReadiness = () => {
     setManualOrderIds(
       filteredClusters
-        .map((cluster, index) => ({ cluster, index }))
+        .map((cluster, index) => ({ cluster, index, rank: getReadinessRank(cluster, decisions) }))
         .sort((left, right) => {
-          const rankDiff = getReadinessRank(left.cluster, decisions) - getReadinessRank(right.cluster, decisions);
+          const rankDiff = left.rank - right.rank;
           return rankDiff || left.index - right.index;
         })
         .map(({ cluster }) => cluster.cluster_id),
@@ -102,32 +102,39 @@ export function ClusterList({ clusters, selectedClusterId, setSelectedClusterId,
         </div>
       </div>
       <div className="ide-sidebar-list" data-testid="cluster-scroll">
-        {displayedClusters.map((cluster) => {
-          const isActive = cluster.cluster_id === selectedClusterId;
-          const isResolved = hasExplicitKeeperDecision(cluster, decisions);
-          const statusMeta = getClusterStatusMeta(cluster, isResolved);
-          const score = cluster.pairs?.[0] ? formatPercent(cluster.pairs[0].final_score) : "N/A";
-          
-          return (
-            <div 
-              key={cluster.cluster_id} 
-              className={`ide-cluster-item ${isActive ? 'active' : ''}`}
-              onClick={() => setSelectedClusterId(cluster.cluster_id)}
-            >
-              <div className="ide-cluster-title">
-                {isResolved ? "✓ " : ""}{getClusterDisplayTitle(cluster)}
-              </div>
-              <div className="ide-cluster-meta">
-                <span>{getVisibleAlbumCount(cluster)} עותקים</span>
-                <span>התאמה: {score}</span>
-              </div>
-              <div className="ide-cluster-status">
-                <StatusTag tone={statusMeta.tone}>{statusMeta.label}</StatusTag>
-              </div>
-            </div>
-          );
-        })}
+        {displayedClusters.map((cluster) => (
+          <ClusterRow
+            key={cluster.cluster_id}
+            cluster={cluster}
+            isActive={cluster.cluster_id === selectedClusterId}
+            isResolved={hasExplicitKeeperDecision(cluster, decisions)}
+            setSelectedClusterId={setSelectedClusterId}
+          />
+        ))}
       </div>
     </div>
   );
-}
+});
+
+const ClusterRow = React.memo(function ClusterRow({ cluster, isActive, isResolved, setSelectedClusterId }) {
+  const statusMeta = getClusterStatusMeta(cluster, isResolved);
+  const score = cluster.pairs?.[0] ? formatPercent(cluster.pairs[0].final_score) : "N/A";
+
+  return (
+    <div
+      className={`ide-cluster-item ${isActive ? 'active' : ''}`}
+      onClick={() => setSelectedClusterId(cluster.cluster_id)}
+    >
+      <div className="ide-cluster-title">
+        {isResolved ? "✓ " : ""}{getClusterDisplayTitle(cluster)}
+      </div>
+      <div className="ide-cluster-meta">
+        <span>{getVisibleAlbumCount(cluster)} עותקים</span>
+        <span>התאמה: {score}</span>
+      </div>
+      <div className="ide-cluster-status">
+        <StatusTag tone={statusMeta.tone}>{statusMeta.label}</StatusTag>
+      </div>
+    </div>
+  );
+});

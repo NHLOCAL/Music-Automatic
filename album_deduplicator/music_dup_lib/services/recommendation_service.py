@@ -4,7 +4,7 @@ import logging
 import os
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from .. import config
 from ..models import FolderInfo
@@ -37,6 +37,7 @@ class RecommendationService:
         summaries: Dict[str, AlbumSummary] = {}
         for folder_path, folder_info in folders.items():
             folder_id = stable_id("folder", str(folder_path))
+            root_rank = self._preferred_root_rank(folder_path)
             summaries[folder_id] = AlbumSummary(
                 folder_id=folder_id,
                 path=folder_path,
@@ -44,12 +45,12 @@ class RecommendationService:
                 quality_score=folder_info.quality_score,
                 avg_bitrate=folder_info.avg_bitrate,
                 file_count=len(folder_info.files),
-                in_preferred_root=self._is_in_preferred_root(folder_path),
+                in_preferred_root=root_rank is not None,
                 has_album_art=bool(folder_info.album_art_hash),
                 lossless_ratio=folder_info.lossless_ratio,
                 lyrics_ratio=folder_info.lyrics_ratio,
                 total_size_mb=round(sum(file.size_mb for file in folder_info.files), 2),
-                preferred_root_rank=self._preferred_root_rank(folder_path),
+                preferred_root_rank=root_rank,
             )
         return summaries
 
@@ -59,17 +60,11 @@ class RecommendationService:
         pairs: Dict[str, PairAnalysis],
         albums: Dict[str, AlbumSummary],
     ) -> Dict[str, AlbumCluster]:
-        graph: Dict[str, Set[str]] = defaultdict(set)
-        pair_lookup_by_folder_ids: Dict[frozenset[str], str] = {}
-        eligible_pairs = [
-            pair
-            for pair in pairs.values()
-            if pair.is_identical_by_hash or config.is_review_candidate(pair.final_score)
-        ]
-        for pair in eligible_pairs:
-            graph[pair.folder1_id].add(pair.folder2_id)
-            graph[pair.folder2_id].add(pair.folder1_id)
-            pair_lookup_by_folder_ids[frozenset({pair.folder1_id, pair.folder2_id})] = pair.pair_id
+        graph: Dict[str, Dict[str, str]] = defaultdict(dict)
+        for pair in pairs.values():
+            if pair.is_identical_by_hash or config.is_review_candidate(pair.final_score):
+                graph[pair.folder1_id][pair.folder2_id] = pair.pair_id
+                graph[pair.folder2_id][pair.folder1_id] = pair.pair_id
 
         clusters: Dict[str, AlbumCluster] = {}
         seen: Set[str] = set()
@@ -81,14 +76,16 @@ class RecommendationService:
                 continue
 
             component_list = sorted(component)
-            component_pairs = self._component_pairs(component, pair_lookup_by_folder_ids)
+            component_pairs = self._component_pairs(component_list, graph)
             recommended_keeper_id, keeper_reasons, reason_codes, clear_keeper = self._pick_keeper(component, albums)
             pairwise_complete = self._has_full_pairwise_coverage(component_list, component_pairs)
             all_pairs_safe = pairwise_complete and all(
                 pair.is_identical_by_hash or config.is_safe_delete_candidate(pair.final_score)
                 for pair in (pairs[pair_id] for pair_id in component_pairs)
             )
-            keeper_covers_members = self._keeper_covers_members(component, component_pairs, pairs, recommended_keeper_id)
+            keeper_covers_members = all_pairs_safe and self._keeper_covers_members(
+                component, component_pairs, pairs, recommended_keeper_id
+            )
 
             if not pairwise_complete:
                 reason_codes.append("pairwise_validation_incomplete")
@@ -112,7 +109,7 @@ class RecommendationService:
                     RecommendationReason("cluster_review", "הקבוצה דורשת סקירה לפני מחיקה.")
                 )
 
-            cluster_id = stable_id("cluster", "|".join(sorted(component)))
+            cluster_id = stable_id("cluster", "|".join(component_list))
             comparison_highlights = self._build_comparison_highlights(component_list, albums)
             recommended_keeper_reason = keeper_reasons[0].message if keeper_reasons else None
             human_summary = self._build_human_summary(
@@ -161,31 +158,33 @@ class RecommendationService:
             )
         )
 
-    def _collect_component(self, start_folder_id: str, graph: Dict[str, Set[str]], seen: Set[str]) -> Set[str]:
-        component: Set[str] = set()
+    def _collect_component(
+        self, start_folder_id: str, graph: Dict[str, Dict[str, str]], seen: Set[str]
+    ) -> Set[str]:
+        component = {start_folder_id}
+        seen.add(start_folder_id)
         stack = [start_folder_id]
         while stack:
-            current = stack.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            component.add(current)
-            stack.extend(graph[current] - seen)
+            for neighbor in graph[stack.pop()]:
+                if neighbor not in seen:
+                    seen.add(neighbor)
+                    component.add(neighbor)
+                    stack.append(neighbor)
         return component
 
     def _component_pairs(
         self,
-        component: Iterable[str],
-        pair_lookup_by_folder_ids: Dict[frozenset[str], str],
+        component_list: List[str],
+        graph: Dict[str, Dict[str, str]],
     ) -> Set[str]:
-        component_list = sorted(component)
-        pair_ids: Set[str] = set()
-        for index, folder_id in enumerate(component_list):
-            for other_folder_id in component_list[index + 1 :]:
-                pair_id = pair_lookup_by_folder_ids.get(frozenset({folder_id, other_folder_id}))
-                if pair_id:
-                    pair_ids.add(pair_id)
-        return pair_ids
+        # Each neighbor belongs to this component. Visit each undirected
+        # edge once, excluding self-links just like the old combinations.
+        return {
+            pair_id
+            for left in component_list
+            for right, pair_id in graph[left].items()
+            if left < right and pair_id
+        }
 
     def _has_full_pairwise_coverage(
         self,
@@ -201,7 +200,9 @@ class RecommendationService:
         albums: Dict[str, AlbumSummary],
     ) -> tuple[Optional[str], List[RecommendationReason], List[str], bool]:
         no_preference_rank = len(self._normalized_preferred_roots) + 1
-        ranked: List[tuple[int, float, str, str]] = []
+        # Only the first two fields decide whether a winner is unique.
+        # Ties always go to review, regardless of path ordering.
+        ranked: List[tuple[int, float, str]] = []
         reasons: List[RecommendationReason] = []
         reason_codes: List[str] = []
         for folder_id in component:
@@ -212,14 +213,7 @@ class RecommendationService:
                 else no_preference_rank
             )
             quality_score = album.quality_score if album.quality_score is not None else -1.0
-            ranked.append(
-                (
-                    preference_rank,
-                    -quality_score,
-                    album.path.as_posix().lower(),
-                    folder_id,
-                )
-            )
+            ranked.append((preference_rank, -quality_score, folder_id))
         ranked.sort()
         if not ranked:
             reasons.append(RecommendationReason("no_keeper", "לא נמצא אלבום מומלץ לשמירה."))
@@ -227,7 +221,7 @@ class RecommendationService:
             return None, reasons, reason_codes, False
 
         winner = ranked[0]
-        recommended_keeper_id = winner[3]
+        recommended_keeper_id = winner[2]
         if len(ranked) > 1 and ranked[0][:2] == ranked[1][:2]:
             reasons.append(RecommendationReason("keeper_conflict", "אין keeper יחיד וברור על בסיס root מועדף ואיכות."))
             reason_codes.append("keeper_conflict")
@@ -266,6 +260,8 @@ class RecommendationService:
         return self._preferred_root_rank(folder_path) is not None
 
     def _preferred_root_rank(self, folder_path: Path) -> Optional[int]:
+        if not self._normalized_preferred_roots:
+            return None
         normalized_folder_path = self._normalize_path(folder_path)
         for rank, normalized_root in enumerate(self._normalized_preferred_roots):
             if normalized_folder_path == normalized_root:
@@ -303,8 +299,6 @@ class RecommendationService:
         clear_keeper: bool,
         pairwise_complete: bool,
     ) -> str:
-        pair_scores = [pairs[pair_id].final_score for pair_id in pair_ids]
-        min_score = min(pair_scores) if pair_scores else 0.0
         album_count = len(component_list)
         if recommended_keeper_id is None or not clear_keeper:
             return (
@@ -329,6 +323,7 @@ class RecommendationService:
                 "האיכותי ביותר בקבוצה."
             )
 
+        min_score = min((pairs[pair_id].final_score for pair_id in pair_ids), default=0.0)
         if config.is_review_candidate(min_score):
             return (
                 f"האלבומים נראים דומים מאוד, אבל עדיין חסר ביטחון מספיק למחיקה אוטומטית. "
