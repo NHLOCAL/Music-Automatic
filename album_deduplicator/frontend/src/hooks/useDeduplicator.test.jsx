@@ -104,11 +104,13 @@ describe("useDeduplicator", () => {
   it("restores the last completed session from local storage", async () => {
     window.localStorage.setItem("albumDeduplicator.activeSessionId", "session-1");
     api.getAnalysisSession.mockResolvedValue({ ...sessionResponse, status: "completed" });
-    api.getClusters.mockImplementation(async (_sid, bucket) => ({
-      clusters: bucket === "safe"
-        ? [{ ...baseReviewCluster, cluster_id: "cluster-safe-1", confidence_bucket: "safe" }]
-        : [baseReviewCluster],
-    }));
+    api.getClusters.mockResolvedValue({
+      clusters: [
+        baseReviewCluster,
+        { ...baseReviewCluster, cluster_id: "cluster-safe-1", confidence_bucket: "safe" },
+        completedCluster,
+      ],
+    });
 
     const { result } = renderHook(() => useDeduplicator());
 
@@ -117,8 +119,34 @@ describe("useDeduplicator", () => {
       expect(result.current.sessionId).toBe("session-1");
       expect(result.current.status).toBe("completed");
       expect(result.current.preview.total_count).toBe(1);
-      expect(result.current.clusters).toHaveLength(1);
+      expect(result.current.clusters.map(c => c.cluster_id)).toEqual(["cluster-safe-1"]);
     });
+    expect(result.current.allClusters).toHaveLength(3);
+    expect(api.getClusters).toHaveBeenCalledTimes(1);
+    expect(api.getClusters).toHaveBeenCalledWith("session-1", "all");
+    expect(api.getDeletePreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses one ordered result request on completion and one per tab refresh", async () => {
+    const listeners = {};
+    api.getEventSource.mockReturnValueOnce({
+      addEventListener: (event, fn) => { listeners[event] = fn; },
+      close: vi.fn(),
+    });
+    api.getClusters.mockResolvedValue({ clusters: [baseReviewCluster, completedCluster] });
+    const { result } = renderHook(() => useDeduplicator());
+    act(() => {
+      result.current.setSessionId("session-1");
+      result.current.setSelectedTab("review");
+      result.current.setStatus("running");
+    });
+    act(() => listeners.completed());
+    await waitFor(() => expect(result.current.clusters).toEqual([baseReviewCluster]));
+    expect(api.getClusters).toHaveBeenCalledTimes(1);
+    expect(api.getDeletePreview).toHaveBeenCalledTimes(1);
+    act(() => result.current.setSelectedTab("completed"));
+    await waitFor(() => expect(result.current.clusters).toEqual([completedCluster]));
+    expect(api.getClusters.mock.calls).toEqual([["session-1", "all"], ["session-1", "all"]]);
   });
 
   it("hydrates restored user-selected keeper decisions from cluster responses", async () => {

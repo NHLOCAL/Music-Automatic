@@ -84,18 +84,15 @@ export function useDeduplicator() {
   }, []);
   const refreshData = useCallback(async (sid, tab) => {
     try {
-      const apiBucket = tab === "completed" ? "all" : tab;
-      const clusterRequests = apiBucket === "all"
-        ? [api.getClusters(sid, "all"), Promise.resolve(null)]
-        : [api.getClusters(sid, apiBucket), api.getClusters(sid, "all")];
-      const [sessionData, clustersData, previewData, allClustersData] = await Promise.all([
+      // The all bucket is already required for decisions and the final
+      // preview. Its order matches every server-side bucket filter.
+      const [sessionData, clustersData, previewData] = await Promise.all([
         api.getAnalysisSession(sid),
-        clusterRequests[0],
+        api.getClusters(sid, "all"),
         api.getDeletePreview(sid),
-        clusterRequests[1],
       ]);
-      const fullClusters = apiBucket === "all" ? clustersData.clusters : (allClustersData?.clusters ?? []);
-      const visibleClusters = (clustersData.clusters ?? []).filter((cluster) => clusterMatchesReviewTab(cluster, tab));
+      const fullClusters = clustersData.clusters ?? [];
+      const visibleClusters = fullClusters.filter((cluster) => clusterMatchesReviewTab(cluster, tab));
       startTransition(() => {
         setSummary(sessionData);
         setProgress(sessionData.progress);
@@ -135,9 +132,6 @@ export function useDeduplicator() {
         setStatus(sessionData.status);
         setSummary(sessionData);
         setProgress(sessionData.progress);
-        if (sessionData.status === "completed") {
-          await refreshData(sessionId, selectedTab);
-        }
       } catch {
         if (!active) return;
         setSessionId(null);
@@ -148,7 +142,7 @@ export function useDeduplicator() {
     return () => {
       active = false;
     };
-  }, [sessionId, selectedTab, setSessionId, status, refreshData]);
+  }, [sessionId, setSessionId, status]);
   useEffect(() => {
     if (!sessionId) return;
     const events = api.getEventSource(sessionId);
@@ -156,10 +150,9 @@ export function useDeduplicator() {
       setProgress(JSON.parse(e.data));
       setStatus("running");
     });
-    events.addEventListener("completed", async () => {
-      setStatus("completed");
-      await refreshData(sessionId, selectedTab);
-    });
+    // The completed-status effect below loads results once for both
+    // session restoration and a live transition to completed.
+    events.addEventListener("completed", () => setStatus("completed"));
     events.addEventListener("failed", (e) => {
       setStatus("failed");
       setError(JSON.parse(e.data).error ?? "הניתוח נכשל.");

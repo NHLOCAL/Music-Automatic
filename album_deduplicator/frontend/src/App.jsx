@@ -51,16 +51,25 @@ function AppContent() {
   });
   const [executingDelete, setExecutingDelete] = useState(false);
   const [focusedAlbumId, setFocusedAlbumId] = useState(null);
-  const [runtimeInfo, setRuntimeInfo] = useState(getRuntimeSnapshot());
+  const [runtimeInfo, setRuntimeInfo] = useState(getRuntimeSnapshot);
   const [deleteAttemptResults, setDeleteAttemptResults] = useState({});
   const [feedbackSummary, setFeedbackSummary] = useState(null);
   const [geminiSettings, setGeminiSettings] = useState({ has_api_key: false });
   const d = useDeduplicator();
 
-  const selectedCluster = d.clusters.find((cluster) => cluster.cluster_id === d.selectedClusterId) || null;
+  const selectedCluster = useMemo(
+    () => d.clusters.find((cluster) => cluster.cluster_id === d.selectedClusterId) ?? null,
+    [d.clusters, d.selectedClusterId],
+  );
   const currentKeeperId = getActiveKeeperId(selectedCluster, d.decisions);
   const hasExplicitDecision = hasExplicitKeeperDecision(selectedCluster, d.decisions);
-  const deletionWorkflow = buildDeletionWorkflowModel(d.allClusters, d.preview, d.decisions, deleteAttemptResults);
+  const showFinalization = appView === "finalize" && d.status === "completed";
+  const deletionWorkflow = useMemo(
+    () => showFinalization
+      ? buildDeletionWorkflowModel(d.allClusters, d.preview, d.decisions, deleteAttemptResults)
+      : null,
+    [showFinalization, d.allClusters, d.preview, d.decisions, deleteAttemptResults],
+  );
   const workflowSteps = useMemo(
     () => getWorkflowStepState({
       appView,
@@ -364,7 +373,7 @@ function AppContent() {
                 </div>
               </div>
             )}
-            {appView === "finalize" && d.status === "completed" && (
+            {showFinalization && (
               <FinalizeDeletionScreen
                 workflow={deletionWorkflow}
                 onExecute={executeDelete}
