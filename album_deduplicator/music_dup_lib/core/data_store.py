@@ -4,10 +4,43 @@ import logging
 import pickle
 from pathlib import Path
 import shutil
+from contextlib import contextmanager
+from tempfile import NamedTemporaryFile
 from typing import Dict, Any, List, Union, FrozenSet
 from .. import config
 from ..models import FolderComparisonResult
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _atomic_cache_file(path: Path, *, binary=False):
+    """Keep the previous cache intact on serialization or disk errors."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    options = {} if binary else {"encoding": "utf-8"}
+    temp = NamedTemporaryFile(
+        mode="wb" if binary else "w", dir=path.parent, delete=False, **options
+    )
+    pending = Path(temp.name)
+    try:
+        with temp as stream:
+            yield stream
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def _write_music_cache(stream, folders: Dict[str, Any]) -> None:
+    # Encode one album at a time with the accelerated JSON encoder. Preserve
+    # order, Unicode and compact separators without a full-library string.
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+    stream.write("{")
+    for index, (path, folder) in enumerate(folders.items()):
+        if index:
+            stream.write(",")
+        stream.write(encoder.encode({path: folder})[1:-1])
+    stream.write("}")
+
+
 class DataStore:
     def __init__(self,
                  music_cache_file: Path = config.MUSIC_DATA_CACHE_FILE,
@@ -49,9 +82,8 @@ class DataStore:
             logger.info(f"Writing {len(data_to_write)} music data entries without reloading existing cache.")
         logger.info(f"Total music data entries after merge: {len(data_to_write)}")
         try:
-            self.music_cache_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.music_cache_file, 'w', encoding='utf-8') as f:
-                json.dump(data_to_write, f, ensure_ascii=False, separators=(',', ':'))
+            with _atomic_cache_file(self.music_cache_file) as f:
+                _write_music_cache(f, data_to_write)
             logger.info(f"Music data cache successfully updated and saved with {len(data_to_write)} total entries.")
         except TypeError as e:
              logger.error(f"Error serializing updated music data to JSON: {e}. Data might contain non-serializable types.", exc_info=True)
@@ -137,8 +169,7 @@ class DataStore:
         
         logger.info(f"Total comparison results after merge: {len(existing_results_map)}")
         try:
-            self.comparison_cache_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.comparison_cache_file, 'wb') as f:
+            with _atomic_cache_file(self.comparison_cache_file, binary=True) as f:
                 pickle.dump(
                     {
                         "metadata": {"cache_profile": cache_profile},

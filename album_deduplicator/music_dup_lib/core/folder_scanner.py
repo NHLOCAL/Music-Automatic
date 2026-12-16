@@ -253,8 +253,12 @@ class FolderScanner:
         other_files_list: List[Dict[str, Any]] = []
 
         try:
-            for file_path in candidate.music_file_paths:
-                file_info = self.file_processor.process_file(file_path)
+            art_limit = FileProcessor.ART_SEARCH_LIMIT
+            without_art: set[Path] = set()
+            for index, file_path in enumerate(candidate.music_file_paths):
+                file_info = self.file_processor.process_file(
+                    file_path, without_art=without_art if index < art_limit else None
+                )
                 if file_info:
                     music_files_info.append(file_info)
                 else:
@@ -275,7 +279,8 @@ class FolderScanner:
 
             album_art_hash = self.file_processor.get_folder_album_art_hash(
                 folder_path,
-                music_files=candidate.music_file_paths,
+                # Limit before filtering to preserve the original search window.
+                music_files=[p for p in candidate.music_file_paths[:art_limit] if p not in without_art],
                 album_art_files=candidate.album_art_file_paths,
             )
 

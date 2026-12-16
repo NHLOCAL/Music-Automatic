@@ -64,3 +64,15 @@ class FolderComparisonResult:
 
     ml_similarity_score: Optional[float] = None
     final_combined_score: Optional[float] = None
+
+    def __reduce_ex__(self, protocol):
+        # The public constructor also exists in previous releases. Avoid
+        # materializing a dictionary of slot names for every cached pair.
+        if type(self) is not FolderComparisonResult:
+            return object.__reduce_ex__(self, protocol)
+        return FolderComparisonResult, (
+            self.folder1_path, self.folder2_path, self.similarity_scores,
+            self.weighted_score, self.is_identical_by_hash, self.gemini_verdict,
+            self.gemini_similarity_score, self.gemini_reason, self.gemini_error,
+            self.ml_similarity_score, self.final_combined_score,
+        )
