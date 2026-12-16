@@ -62,3 +62,34 @@ def test_ml_similarity_model_batches_numpy_predictions(monkeypatch):
 
     assert scores == [100.0, 100.0, 100.0]
     assert [call.shape for call in predictor.calls] == [(2, 3), (1, 3)]
+
+
+def test_feature_offsets_follow_training_schema_including_metadata():
+    from music_dup_lib.models import FileInfo, FolderInfo
+
+    model = MLSimilarityModel.__new__(MLSimilarityModel)
+    model._folder_feature_cache = {}
+    columns = model.EXPECTED_FEATURE_NAMES_ORDERED
+    for field, index in model._triples:
+        assert columns[index : index + 3] == [f"f1_{field}", f"f2_{field}", f"diff_{field}"]
+
+    first = FolderInfo(Path("one"), "one", "root", avg_bitrate=192, quality_score=81)
+    first.files.append(FileInfo("f", Path("one/f"), ".mp3", 5, duration=140))
+    second = FolderInfo(Path("two"), "two", "other", avg_bitrate=128, quality_score=None)
+    second.files.append(FileInfo("g", Path("two/g"), ".mp3", 4, duration=105))
+    result = FolderComparisonResult(first.path, second.path, similarity_scores={
+        "title": 0.75, "other_files_similarity": 0.5,
+        "additional_metadata_details": {"genre": 1.0, "unknown": 0.5, "date": 0.0}
+    })
+    vector = model._build_feature_vector(first, second, result)
+    values = dict(zip(columns, vector, strict=True))
+    assert values["f1_avg_bitrate"] == 192
+    assert values["f2_avg_bitrate"] == 128
+    assert values["diff_avg_bitrate"] == 64
+    assert values["ratio_total_duration"] == .75
+    assert values["diff_quality_score"] == 81
+    assert values["comp_title_similarity"] == .75
+    assert values["comp_other_files_similarity"] == .5
+    assert values["comp_add_meta_sim_genre"] == 1
+    assert values["comp_avg_add_meta_similarity"] == .5
+    assert values["comp_count_high_add_meta_similarity"] == 1

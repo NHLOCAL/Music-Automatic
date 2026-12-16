@@ -4,10 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
-from .comparison_plan import ComparisonPlan, ComparisonRunStats
+from rapidfuzz.fuzz import ratio as string_ratio
+
 from .. import config
 from ..models import FileInfo, FolderComparisonResult, FolderInfo
 from ..utils import cached_string_similarity, normalize_filename_for_sort
+from .comparison_plan import ComparisonPlan, ComparisonRunStats
+
 logger = logging.getLogger(__name__)
 
 ComparisonProgressCallback = Callable[[int, int], None]
@@ -20,6 +23,8 @@ COMPARABLE_METADATA_EXCLUDE_KEYS = frozenset(
 class PreparedFileComparisonData:
     file_info: FileInfo
     comparable_tags: Dict[str, Any]
+    filename: str
+    title: str
 
 
 @dataclass(slots=True)
@@ -29,6 +34,8 @@ class PreparedFolderComparisonData:
     other_files_map: Dict[str, Dict[str, Any]]
     other_file_names: FrozenSet[str]
     num_files: int
+    # None means values vary across tracks. Empty strings are uniform missing values.
+    uniform_credits: Optional[Tuple[str, str, str]]
 
 
 class ComparisonEngine:
@@ -63,9 +70,12 @@ class ComparisonEngine:
             PreparedFileComparisonData(
                 file_info=file_info,
                 comparable_tags=self._extract_comparable_tags(file_info),
+                filename=file_info.filename.lower().strip() if file_info.filename else "",
+                title=file_info.title.lower().strip() if file_info.title else "",
             )
             for file_info in sorted(folder.files, key=lambda item: normalize_filename_for_sort(item.filename))
         )
+        credits = {(f.artist or "", f.albumartist or "", f.album or "") for f in folder.files}
         other_files_map = {item['name']: item for item in folder.other_files}
         prepared = PreparedFolderComparisonData(
             prepared_files=prepared_files,
@@ -73,6 +83,7 @@ class ComparisonEngine:
             other_files_map=other_files_map,
             other_file_names=frozenset(other_files_map.keys()),
             num_files=len(prepared_files),
+            uniform_credits=credits.pop() if len(credits) == 1 else None,
         )
         self._prepared_folder_cache[folder.path] = prepared
         return prepared
@@ -248,6 +259,15 @@ class ComparisonEngine:
                                if max_generic_filename > config.GENERIC_NAME_SIMILARITY_THRESHOLD else 1.0
         title_adjustment = (1.0 - (max_generic_title * config.GENERIC_NAME_REDUCTION_FACTOR)) \
                            if max_generic_title > config.GENERIC_NAME_SIMILARITY_THRESHOLD else 1.0
+        first_credits = prepared_folder1.uniform_credits
+        second_credits = prepared_folder2.uniform_credits
+        common_credits = first_credits is not None and second_credits is not None
+        if first_credits is not None and second_credits is not None:
+            artist, albumartist, album = (
+                cached_string_similarity(a, b)
+                for a, b in zip(first_credits, second_credits)
+            )
+
         for prepared_file1, prepared_file2 in zip(files1, files2):
             file1 = prepared_file1.file_info
             file2 = prepared_file2.file_info
@@ -255,28 +275,28 @@ class ComparisonEngine:
             if s1 > 0 and s2 > 0:
                 ratio = min(s1, s2) / max(s1, s2)
                 size_similarity_sum += 1.0 if ratio >= 0.95 else ratio * ratio
-            fn_sim = cached_string_similarity(file1.filename, file2.filename)
-            filename_sim_sum += (fn_sim * filename_adjustment)
-            if file1.title and file2.title:
-                 t_sim = cached_string_similarity(file1.title, file2.title)
-                 title_sim_sum += (t_sim * title_adjustment)
-            elif file1.title or file2.title:
-                 title_sim_sum += 0.0
-            if file1.artist and file2.artist:
-                art_sim = cached_string_similarity(file1.artist, file2.artist)
-                artist_sim_sum += art_sim
-            elif file1.artist or file2.artist:
-                artist_sim_sum += 0.0
-            if file1.albumartist and file2.albumartist:
-                aa_sim = cached_string_similarity(file1.albumartist, file2.albumartist)
-                albumartist_sim_sum += aa_sim
-            elif file1.albumartist or file2.albumartist:
-                albumartist_sim_sum += 0.0
-            if file1.album and file2.album:
-                alb_sim = cached_string_similarity(file1.album, file2.album)
-                album_sim_sum += alb_sim
-            elif file1.album or file2.album:
-                album_sim_sum += 0.0
+            # Names are normalized once. Avoid filling the shared LRU with
+            # unique per-track pairs that evict repeated artist/album values.
+            if prepared_file1.filename and prepared_file2.filename:
+                fn_sim = string_ratio(prepared_file1.filename, prepared_file2.filename) / 100.0
+                filename_sim_sum += fn_sim * filename_adjustment
+            if prepared_file1.title and prepared_file2.title:
+                title_sim = string_ratio(prepared_file1.title, prepared_file2.title) / 100.0
+                title_sim_sum += title_sim * title_adjustment
+
+            if common_credits:
+                # Keep the original addition order. Multiplication by the
+                # track count can change floating-point rounding.
+                artist_sim_sum += artist
+                albumartist_sim_sum += albumartist
+                album_sim_sum += album
+            else:
+                if file1.artist and file2.artist:
+                    artist_sim_sum += cached_string_similarity(file1.artist, file2.artist)
+                if file1.albumartist and file2.albumartist:
+                    albumartist_sim_sum += cached_string_similarity(file1.albumartist, file2.albumartist)
+                if file1.album and file2.album:
+                    album_sim_sum += cached_string_similarity(file1.album, file2.album)
             d1, d2 = file1.duration, file2.duration
             if d1 is not None and d2 is not None and d1 > 0 and d2 > 0:
                  ratio = min(d1, d2) / max(d1, d2)

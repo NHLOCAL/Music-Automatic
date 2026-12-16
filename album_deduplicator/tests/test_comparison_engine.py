@@ -140,3 +140,20 @@ def test_comparison_engine_reuses_cached_pair_results_without_recomputing():
     assert results[0].ml_similarity_score == 93.0
     assert engine.last_run_stats.cached_pairs == 1
     assert engine.last_run_stats.computed_pairs == 0
+
+
+def test_uniform_credits_preserve_repeated_additions_and_normalization():
+    from music_dup_lib.utils import cached_string_similarity
+
+    left = make_folder("a", 19)
+    right = make_folder("b", 19)
+    for first, second in zip(left.files, right.files):
+        first.title, second.title = "  ", " "
+        first.artist, second.artist = " Artist A ", "ARTIST X"
+        first.album = second.album = None
+    result = ComparisonEngine().compare_two_folders(left, right)
+    accumulated = 0.0
+    for first, second in zip(left.files, right.files):
+        accumulated += cached_string_similarity(first.artist, second.artist)
+    assert result.similarity_scores["artist"] == accumulated / 19
+    assert result.similarity_scores["album"] == result.similarity_scores["title"] == 0.0
