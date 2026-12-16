@@ -117,3 +117,91 @@ def test_display_progress_keeps_stage_boundaries_and_last_pair(monkeypatch):
         assert samples == sorted(set(samples))
         assert samples[-1] == snapshot.counts.compared_pairs
         assert len(samples) < snapshot.counts.compared_pairs
+
+
+def test_repeated_scan_skips_only_proven_rejections_and_reuses_current_cache(monkeypatch):
+    folders = library(37)
+    monkeypatch.setattr(FolderScanner, "scan_folders", lambda *_: folders)
+    calls = []
+
+    def predict(self, rows):
+        calls.extend(rows)
+        return [100.0 if int(a.path.name) in (1, 2, 3) else 0.0 for a, b, _ in rows]
+
+    install_model(monkeypatch, predict)
+    monkeypatch.setattr(MLSimilarityModel, "model_digest", b"first", raising=False)
+    store = Store()
+    runner = AnalysisOrchestrator(store)
+    initial = runner.run(AnalysisOptions([]))
+    assert 0 < len(initial.pairs) <= len(store.cache) < initial.counts.compared_pairs // 4
+    first = next(iter(store.cache.values()))
+    first.weighted_score = 1.0
+    first.ml_similarity_score = 0.0
+    calls.clear()
+    events = []
+    actual = runner.run(AnalysisOptions([]), events.append)
+    assert not calls
+    expected_events = []
+    expected = AnalysisOrchestrator(store).run(AnalysisOptions([]), expected_events.append)
+    assert calls
+    assert (actual, events) == (expected, expected_events)
+
+
+def test_repeat_invalidated_by_inputs_order_model_options_and_cache_removal(monkeypatch):
+    folders = library(37)
+    monkeypatch.setattr(FolderScanner, "scan_folders", lambda *_: folders)
+    calls = []
+
+    def predict(self, rows):
+        calls.extend(rows)
+        return [100.0 if a.path.name == "1" else 0.0 for a, b, _ in rows]
+
+    install_model(monkeypatch, predict)
+    monkeypatch.setattr(MLSimilarityModel, "model_digest", b"first", raising=False)
+    store = Store()
+    runner = AnalysisOrchestrator(store)
+
+    def verify(**kwargs):
+        calls.clear()
+        runner.run(AnalysisOptions([], **kwargs))
+        assert calls
+
+    verify()
+    folders[Path("5")].files[0].all_tags["date"] = "1999"
+    verify()
+    folders = dict(reversed(list(folders.items())))
+    verify()
+    monkeypatch.setattr(MLSimilarityModel, "model_digest", b"second")
+    verify()
+    verify(bitrate_mode="high")
+    verify(full_hash_scan=True)
+    verify()
+    store.cache.popitem()
+    verify()
+    verify(force_rescan=True)
+    verify()
+    verify(gemini_enabled=True)
+
+
+def test_prediction_failure_does_not_certify_rejections(monkeypatch):
+    folders = library(37)
+    monkeypatch.setattr(FolderScanner, "scan_folders", lambda *_: folders)
+    calls = []
+
+    def predict(self, rows):
+        scores = [0.0] * len(rows)
+        if not calls:
+            scores[0] = None
+        calls.append(len(rows))
+        return scores
+
+    install_model(monkeypatch, predict)
+    monkeypatch.setattr(MLSimilarityModel, "model_digest", b"first", raising=False)
+    runner = AnalysisOrchestrator(Store())
+    runner.run(AnalysisOptions([]))
+    previous = len(calls)
+    runner.run(AnalysisOptions([]))
+    assert len(calls) > previous
+    previous = len(calls)
+    runner.run(AnalysisOptions([]))
+    assert len(calls) == previous

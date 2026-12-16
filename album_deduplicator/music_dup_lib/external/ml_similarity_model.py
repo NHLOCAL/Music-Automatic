@@ -1,3 +1,5 @@
+import hashlib
+import io
 import logging
 from operator import itemgetter
 from pathlib import Path
@@ -66,6 +68,7 @@ class MLSimilarityModel:
 
     def __init__(self, model_path: Path = config.ML_MODEL_FILE):
         self.model_path = model_path
+        self.model_digest: bytes | None = None
         self.resolved_model_path: Optional[Path] = None
         self.model = None
         self.model_loaded = False
@@ -85,7 +88,20 @@ class MLSimilarityModel:
                 )
                 return
             self.resolved_model_path = existing_path
-            self.model = joblib.load(existing_path)
+            # Hash the very bytes being loaded, not filesystem timestamps.
+            # Legacy multi-file joblib artifacts still use the path loader.
+            if existing_path.suffix == ".joblib" and existing_path.stat().st_size <= 16 * 1024 * 1024:
+                payload = existing_path.read_bytes()
+                try:
+                    self.model = joblib.load(io.BytesIO(payload))
+                except (ValueError, KeyError, TypeError):
+                    self.model = joblib.load(existing_path)
+                else:
+                    model_type = type(self.model)
+                    if (model_type.__module__, model_type.__name__) == ("lightgbm.sklearn", "LGBMRegressor"):
+                        self.model_digest = hashlib.sha256(payload).digest()
+            else:
+                self.model = joblib.load(existing_path)
             self._configure_model_runtime()
             self.model_loaded = True
             logger.info(f"ML similarity model loaded successfully from: {existing_path}")

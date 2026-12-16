@@ -7,12 +7,14 @@ from typing import Callable, Dict, List, Optional
 
 from .. import config
 from ..core.comparison_engine import ComparisonEngine
+from ..core.comparison_plan import ComparisonPlan
 from ..core.data_store import DataStore
 from ..core.file_processor import FileProcessor
 from ..core.folder_scanner import FolderScanner
 from ..models import FolderComparisonResult
 from .dto import AnalysisCounts, AnalysisSnapshot
 from .recommendation_service import RecommendationService
+from .repeat_scan import CompletedScan, prepare_repeat
 from .scoring_service import ScoringService
 
 logger = logging.getLogger(__name__)
@@ -58,6 +60,7 @@ class DisplayProgress:
 
 class AnalysisOrchestrator:
     def __init__(self, data_store: Optional[DataStore] = None):
+        self._completed_scan: CompletedScan | None = None
         self.data_store = data_store or DataStore(
             music_cache_file=config.MUSIC_DATA_CACHE_FILE,
             comparison_cache_file=config.COMPARISON_RESULTS_CACHE_FILE,
@@ -90,6 +93,7 @@ class AnalysisOrchestrator:
 
         # For a single prediction batch the existing list path is already bounded.
         n = len(scanned_folders)
+
         def report_match(current: int, total: int) -> None:
             self._emit(progress_handler, "matching", "מאתר התאמות בין אלבומים", current, total)
 
@@ -119,6 +123,9 @@ class AnalysisOrchestrator:
             use_gemini=options.gemini_enabled,
             gemini_api_key=options.gemini_api_key,
         )
+        fingerprint = None
+        if isinstance(comparison_results, ComparisonPlan):
+            fingerprint = prepare_repeat(self._completed_scan, comparison_results, options, scoring_service)
         cache_updates = []
 
         def collect_update(entry: FolderComparisonResult) -> None:
@@ -150,6 +157,9 @@ class AnalysisOrchestrator:
                 existing_results_map=cached_results_map,
             )
 
+        completed_scan = None
+        if isinstance(comparison_results, ComparisonPlan):
+            completed_scan = CompletedScan.after_scoring(fingerprint, comparison_results, cache_updates)
         # Release pair and feature caches before constructing the review graph.
         del comparison_results, comparison_engine, scoring_service, cache_updates, cached_results_map
         recommendation_service = RecommendationService(
@@ -180,6 +190,7 @@ class AnalysisOrchestrator:
             ),
             warnings=warnings,
         )
+        self._completed_scan = completed_scan
         self._emit(progress_handler, "complete", "הניתוח הושלם", 1, 1)
         return snapshot
 

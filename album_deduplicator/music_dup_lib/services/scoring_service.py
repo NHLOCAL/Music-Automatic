@@ -78,6 +78,21 @@ class ScoringService:
         pairs: Dict[str, PairAnalysis] = {}
         folder_ids: Dict[str, str] = {}
 
+        plan = comparison_results if isinstance(comparison_results, ComparisonPlan) else None
+        replay = plan.replay if plan is not None else None
+        next_progress = 1
+
+        def report_through(current: int) -> None:
+            nonlocal next_progress
+            if progress_callback is None:
+                return
+            while next_progress <= current:
+                progress_callback("scoring", "מחשב ציוני דמיון", next_progress, total_pairs)
+                if next_progress == total_pairs:
+                    next_progress += 1
+                else:
+                    next_progress = min(next_progress + max(1, progress_interval), total_pairs)
+
         rows = iter(comparison_results)
         offset = 0
         while chunk := list(islice(rows, self.ml_model.prediction_batch_size)):
@@ -89,12 +104,16 @@ class ScoringService:
 
             for result in chunk:
                 offset += 1
-                if progress_callback and (offset == 1 or offset == total_pairs or offset % progress_interval == 0):
-                    progress_callback("scoring", "מחשב ציוני דמיון", offset, total_pairs)
+                if progress_callback:
+                    report_through(replay[offset - 1][0] if replay is not None else offset)
+                if plan is not None and not result.is_identical_by_hash and result.ml_similarity_score is None:
+                    plan.complete = False
 
                 folder1_info = all_folders.get(result.folder1_path)
                 folder2_info = all_folders.get(result.folder2_path)
                 if not folder1_info or not folder2_info:
+                    if plan is not None:
+                        plan.complete = False
                     continue
 
                 algorithmic_score = float(result.weighted_score)
@@ -182,6 +201,8 @@ class ScoringService:
                 if isinstance(comparison_results, list):
                     comparison_results[offset - 1] = None  # type: ignore[list-item]
 
+        if replay is not None:
+            report_through(total_pairs)
         return pairs, warnings
 
     def _should_retain_pair(self, result: FolderComparisonResult, final_score: float) -> bool:

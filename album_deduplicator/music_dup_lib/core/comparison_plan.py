@@ -20,6 +20,7 @@ class ComparisonRunStats:
     total_pairs: int = 0
     cached_pairs: int = 0
     computed_pairs: int = 0
+    rejected_pairs_reused: int = 0
 
 
 class ComparisonPlan:
@@ -29,6 +30,8 @@ class ComparisonPlan:
         folders: dict[Path, FolderInfo],
         cache: dict[frozenset[str], FolderComparisonResult],
     ):
+        self.complete = True
+        self.replay: list[tuple[int, Path, Path, FolderComparisonResult]] | None = None
         self.engine = engine
         self.cache = cache
         groups: dict[int, list[FolderInfo]] = defaultdict(list)
@@ -45,8 +48,47 @@ class ComparisonPlan:
     def participating_paths(self) -> set[Path]:
         return {folder.path for group in self.groups for folder in group}
 
+    def reuse_rejections(self) -> None:
+        """Map sparse cache entries back to the exact order of combinations."""
+        positions = {}
+        start = 0
+        for group in self.groups:
+            n = len(group)
+            for i, folder in enumerate(group):
+                key = str(folder.path)
+                if key in positions:
+                    return
+                positions[key] = start, n, i, folder.path
+            start += n * (n - 1) // 2
+
+        replay = []
+        for key, row in self.cache.items():
+            if len(key) != 2 or row is None:
+                return
+            a, b = key
+            if a not in positions or b not in positions:
+                continue
+            left, right = sorted((positions[a], positions[b]))
+            start, n, i, first = left
+            other_start, _, j, second = right
+            if start != other_start:
+                continue
+            if not row.is_identical_by_hash and row.ml_similarity_score is None:
+                return
+            # The preceding i rows have lengths n-1, n-2, ..., n-i.
+            ordinal = start + i * (2 * n - i - 1) // 2 + (j - i)
+            replay.append((ordinal, first, second, row))
+        self.replay = sorted(replay)
+
     def __iter__(self) -> Iterator[FolderComparisonResult]:
-        yield from self.results()
+        if self.replay is None:
+            yield from self.results()
+            return
+        for _, first, second, row in self.replay:
+            yield self.engine._clone_cached_result(row, first, second)
+        self.engine.last_run_stats = ComparisonRunStats(
+            self.total, len(self.replay), 0, self.total - len(self.replay)
+        )
 
     def results(
         self, progress: Callable[[int, int], None] | None = None
@@ -65,6 +107,8 @@ class ComparisonPlan:
                     result = self.engine.compare_two_folders(first, second)
                 if result is not None:
                     yield result
+                else:
+                    self.complete = False
                 if progress:
                     progress(cached + computed, self.total)
         self.engine.last_run_stats = ComparisonRunStats(self.total, cached, computed)
