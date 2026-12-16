@@ -132,12 +132,13 @@ class FolderScanner:
                     subdirs[:] = [
                         subdir for subdir in subdirs if not self._is_recycle_bin_dir_name(subdir)
                     ]
-                    if self._is_inside_recycle_bin(Path(current_dir)):
+                    path = Path(current_dir)
+                    if self._is_inside_recycle_bin(path):
                         subdirs.clear()
                         continue
                     if subdirs:
                         continue
-                    candidate = self._build_folder_candidate(Path(current_dir), filenames)
+                    candidate = self._build_folder_candidate(path, filenames)
                     if candidate is not None:
                         yield candidate
             except OSError as e:
@@ -153,37 +154,34 @@ class FolderScanner:
         return any(cls._is_recycle_bin_dir_name(part) for part in path.parts)
 
     def _build_folder_candidate(self, folder_path: Path, filenames: Iterable[str]) -> Optional[FolderScanCandidate]:
-        music_file_paths: List[Path] = []
-        other_file_paths: List[Path] = []
-        album_art_file_paths: List[Path] = []
-
+        music, other, art = [], [], []
         for filename in filenames:
             lowered = filename.lower()
-            entry_path = folder_path / filename
-            suffix = entry_path.suffix.lower()
-
+            # Sort and classify names before joining the directory. In
+            # particular, avoid parsing all path components on a cache hit.
+            dot = filename.rfind(".")
+            if filename.startswith(".") or ":" in filename:
+                suffix = (folder_path / filename).suffix.lower()
+            else:
+                suffix = filename[dot:].lower() if dot > 0 else ""
             if suffix in config.ALLOWED_EXTENSIONS and lowered not in config.IGNORED_FILES:
-                music_file_paths.append(entry_path)
-                continue
+                music.append(filename)
+            elif lowered in config.ALBUM_ART_FILES:
+                art.append(filename)
+            else:
+                other.append(filename)
 
-            if lowered in config.ALBUM_ART_FILES:
-                album_art_file_paths.append(entry_path)
-                continue
-
-            other_file_paths.append(entry_path)
-
-        if len(music_file_paths) < config.MIN_FILES_PER_FOLDER:
+        if len(music) < config.MIN_FILES_PER_FOLDER:
             return None
 
-        music_file_paths.sort(key=lambda path: path.name.lower())
-        other_file_paths.sort(key=lambda path: path.name.lower())
-        album_art_file_paths.sort(key=lambda path: path.name.lower())
+        def paths(names: List[str]) -> List[Path]:
+            return [folder_path / name for name in sorted(names, key=str.lower)]
 
         return FolderScanCandidate(
             path=folder_path,
-            music_file_paths=music_file_paths,
-            other_file_paths=other_file_paths,
-            album_art_file_paths=album_art_file_paths,
+            music_file_paths=paths(music),
+            other_file_paths=paths(other),
+            album_art_file_paths=paths(art),
         )
 
     def _load_cached_folder(self, folder_path: Path, cached_data: Dict[str, Any]) -> Optional[FolderInfo]:

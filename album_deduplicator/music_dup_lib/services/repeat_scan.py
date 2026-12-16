@@ -3,16 +3,29 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, replace
+import marshal
+from dataclasses import dataclass, fields
+from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from .. import config
 from ..core.comparison_plan import ComparisonPlan
+from ..models import FileInfo, FolderInfo
 
 if TYPE_CHECKING:
     from ..models import FolderComparisonResult
     from .analysis_orchestrator import AnalysisOptions
     from .scoring_service import ScoringService
+
+
+# Capture every field except paths (encoded separately), files and the
+# quality scores which are recomputed. Keep this in sync automatically
+# as new input fields are added to the dataclasses.
+_folder_values = attrgetter(*(
+    f.name for f in fields(FolderInfo)
+    if f.name not in {"path", "files", "quality_score", "quality_breakdown"}
+))
+_track_values = attrgetter(*(f.name for f in fields(FileInfo) if f.name != "filepath"))
 
 
 def _limit(total: int) -> int:
@@ -82,9 +95,15 @@ def prepare_repeat(
     digest = hashlib.sha256(repr(settings).encode())
     for group in plan.groups:
         for folder in group:
-            inputs = replace(folder, quality_score=None, quality_breakdown={})
-            digest.update(repr(inputs).encode("utf-8", "surrogatepass"))
+            tracks = [(str(track.filepath), _track_values(track)) for track in folder.files]
+            inputs = (str(folder.path), _folder_values(folder), tracks)
+            try:
+                # v2 preserves numeric values and dict order, with no memo of
+                # shared references. This is only hashed, never persisted or read.
+                digest.update(marshal.dumps(inputs, 2))
+            except (TypeError, ValueError, OverflowError):
+                return None
     fingerprint = digest.digest()
     if previous and previous.inputs == fingerprint and plan.cache.keys() == previous.keys:
-        plan.reuse_rejections()
+        plan.reuse_rejections(scoring.cached_below_review)
     return fingerprint

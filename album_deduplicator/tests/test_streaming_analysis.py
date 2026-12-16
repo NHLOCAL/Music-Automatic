@@ -205,3 +205,33 @@ def test_prediction_failure_does_not_certify_rejections(monkeypatch):
     previous = len(calls)
     runner.run(AnalysisOptions([]))
     assert len(calls) == previous
+
+
+def test_replay_checks_current_scores_and_keeps_cache_repairs(monkeypatch):
+    folders = library(37)
+    monkeypatch.setattr(FolderScanner, "scan_folders", lambda *_: folders)
+    install_model(monkeypatch, lambda self, rows: [0.0] * len(rows))
+    monkeypatch.setattr(MLSimilarityModel, "model_digest", b"first", raising=False)
+    store = Store()
+    # All three entries are initially too weak for review but must be saved.
+    for i, j in [(1, 4), (1, 7), (1, 10)]:
+        row = FolderComparisonResult(Path(str(i)), Path(str(j)), {}, 50.0, ml_similarity_score=50.0)
+        store.cache[frozenset((str(i), str(j)))] = row
+    runner = AnalysisOrchestrator(store)
+    runner.run(AnalysisOptions([]))
+    store.cache[frozenset(("1", "4"))].ml_similarity_score = 99.0
+    reverse = store.cache[frozenset(("1", "7"))]
+    reverse.folder1_path, reverse.folder2_path = reverse.folder2_path, reverse.folder1_path
+    captured = []
+    original = ComparisonEngine._clone_cached_result
+
+    def trace(self, previous, first, second):
+        captured.append((first, second))
+        return original(self, previous, first, second)
+
+    monkeypatch.setattr(ComparisonEngine, "_clone_cached_result", trace)
+    result = runner.run(AnalysisOptions([]))
+    assert (Path("1"), Path("10")) not in captured
+    assert (Path("1"), Path("4")) in captured
+    assert store.cache[frozenset(("1", "7"))].folder1_path == Path("1")
+    assert result == AnalysisOrchestrator(store).run(AnalysisOptions([]))

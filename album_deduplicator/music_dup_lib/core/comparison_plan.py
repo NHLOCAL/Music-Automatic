@@ -32,6 +32,7 @@ class ComparisonPlan:
     ):
         self.complete = True
         self.replay: list[tuple[int, Path, Path, FolderComparisonResult]] | None = None
+        self._replayed_cache_count = 0
         self.engine = engine
         self.cache = cache
         groups: dict[int, list[FolderInfo]] = defaultdict(list)
@@ -48,7 +49,9 @@ class ComparisonPlan:
     def participating_paths(self) -> set[Path]:
         return {folder.path for group in self.groups for folder in group}
 
-    def reuse_rejections(self) -> None:
+    def reuse_rejections(
+        self, below_review: Callable[[FolderComparisonResult], bool]
+    ) -> None:
         """Map sparse cache entries back to the exact order of combinations."""
         positions = {}
         start = 0
@@ -62,22 +65,29 @@ class ComparisonPlan:
             start += n * (n - 1) // 2
 
         replay = []
+        cached = 0
         for key, row in self.cache.items():
             if len(key) != 2 or row is None:
                 return
             a, b = key
             if a not in positions or b not in positions:
                 continue
-            left, right = sorted((positions[a], positions[b]))
-            start, n, i, first = left
-            other_start, _, j, second = right
+            if positions[a] > positions[b]:
+                a, b = b, a
+            start, n, i, first = positions[a]
+            other_start, _, j, second = positions[b]
             if start != other_start:
                 continue
             if not row.is_identical_by_hash and row.ml_similarity_score is None:
                 return
+            cached += 1
+            if (str(row.folder1_path) == a and str(row.folder2_path) == b
+                    and below_review(row)):
+                continue
             # The preceding i rows have lengths n-1, n-2, ..., n-i.
             ordinal = start + i * (2 * n - i - 1) // 2 + (j - i)
             replay.append((ordinal, first, second, row))
+        self._replayed_cache_count = cached
         self.replay = sorted(replay)
 
     def __iter__(self) -> Iterator[FolderComparisonResult]:
@@ -87,7 +97,7 @@ class ComparisonPlan:
         for _, first, second, row in self.replay:
             yield self.engine._clone_cached_result(row, first, second)
         self.engine.last_run_stats = ComparisonRunStats(
-            self.total, len(self.replay), 0, self.total - len(self.replay)
+            self.total, self._replayed_cache_count, 0, self.total - self._replayed_cache_count
         )
 
     def results(

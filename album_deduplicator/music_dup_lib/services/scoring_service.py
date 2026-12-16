@@ -118,17 +118,8 @@ class ScoringService:
 
                 algorithmic_score = float(result.weighted_score)
                 ml_score = None if result.is_identical_by_hash else result.ml_similarity_score
-                base_score = algorithmic_score
-                reason_codes: List[str] = []
-
-                if ml_score is not None:
-                    base_score = (
-                        algorithmic_score * config.BASE_SCORE_ALGORITHMIC_WEIGHT
-                        + ml_score * config.BASE_SCORE_ML_WEIGHT
-                    )
-                    reason_codes.append("ml_blended")
-                else:
-                    reason_codes.append("algorithmic_only")
+                base_score = self._blend(algorithmic_score, ml_score)
+                reason_codes = ["ml_blended" if ml_score is not None else "algorithmic_only"]
 
                 gemini_score = None
                 gemini_verdict = None
@@ -164,10 +155,8 @@ class ScoringService:
                 elif config.is_review_candidate(final_score):
                     reason_codes.append("review_threshold")
 
-                if self._should_cache_result(result, final_score):
-                    cache_entry = self._build_cache_entry(result)
-                    if cache_result_callback is not None:
-                        cache_result_callback(cache_entry)
+                if cache_result_callback is not None and self._should_cache_result(result, final_score):
+                    cache_result_callback(self._build_cache_entry(result))
 
                 if self._should_retain_pair(result, final_score):
                     first_path, second_path = str(result.folder1_path), str(result.folder2_path)
@@ -204,6 +193,23 @@ class ScoringService:
         if replay is not None:
             report_through(total_pairs)
         return pairs, warnings
+
+    @staticmethod
+    def _blend(algorithmic_score: float, ml_score: Optional[float]) -> float:
+        if ml_score is None:
+            return algorithmic_score
+        return (
+            algorithmic_score * config.BASE_SCORE_ALGORITHMIC_WEIGHT
+            + ml_score * config.BASE_SCORE_ML_WEIGHT
+        )
+
+    def cached_below_review(self, row: FolderComparisonResult) -> bool:
+        # Only compact, unchanged rows with a complete local prediction
+        # can be discarded before allocating a working copy.
+        if (self.use_gemini or row.is_identical_by_hash or row.similarity_scores != {}
+                or row.ml_similarity_score is None or type(row.weighted_score) is not float):
+            return False
+        return not self._should_retain_pair(row, self._blend(row.weighted_score, row.ml_similarity_score))
 
     def _should_retain_pair(self, result: FolderComparisonResult, final_score: float) -> bool:
         return result.is_identical_by_hash or config.is_review_candidate(final_score)
