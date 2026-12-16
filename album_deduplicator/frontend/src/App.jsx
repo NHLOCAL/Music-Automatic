@@ -9,13 +9,14 @@ import { exportFeedbackFile, getRuntimeInfo, getRuntimeSnapshot, openDesktopPath
 import { SetupScreen } from "./components/SetupScreen";
 import { ScanningScreen } from "./components/ScanningScreen";
 import { SummaryScreen } from "./components/SummaryScreen";
-import { ClusterList } from "./components/ClusterList";
-import { DiffWorkspace } from "./components/DiffWorkspace";
-import { FinalizeDeletionScreen } from "./components/FinalizeDeletionScreen";
 import { WorkflowRail } from "./components/WorkflowRail";
 import { buildDeletionWorkflowModel, getActiveKeeperId, hasExplicitKeeperDecision, mergeDeleteAttemptResults } from "./utils";
 import { antTheme } from "./theme/antdTheme";
 import { getWorkflowStepState } from "./workflow";
+
+const ClusterList = React.lazy(() => import("./components/ClusterList").then(m => ({ default: m.ClusterList })));
+const DiffWorkspace = React.lazy(() => import("./components/DiffWorkspace").then(m => ({ default: m.DiffWorkspace })));
+const FinalizeDeletionScreen = React.lazy(() => import("./components/FinalizeDeletionScreen").then(m => ({ default: m.FinalizeDeletionScreen })));
 
 function normalizeFolderPaths(entries) {
   return entries.map((entry) => entry.path.trim()).filter(Boolean);
@@ -51,16 +52,25 @@ function AppContent() {
   });
   const [executingDelete, setExecutingDelete] = useState(false);
   const [focusedAlbumId, setFocusedAlbumId] = useState(null);
-  const [runtimeInfo, setRuntimeInfo] = useState(getRuntimeSnapshot());
+  const [runtimeInfo, setRuntimeInfo] = useState(getRuntimeSnapshot);
   const [deleteAttemptResults, setDeleteAttemptResults] = useState({});
   const [feedbackSummary, setFeedbackSummary] = useState(null);
   const [geminiSettings, setGeminiSettings] = useState({ has_api_key: false });
   const d = useDeduplicator();
 
-  const selectedCluster = d.clusters.find((cluster) => cluster.cluster_id === d.selectedClusterId) || null;
+  const selectedCluster = useMemo(
+    () => d.clusters.find((cluster) => cluster.cluster_id === d.selectedClusterId) ?? null,
+    [d.clusters, d.selectedClusterId],
+  );
   const currentKeeperId = getActiveKeeperId(selectedCluster, d.decisions);
   const hasExplicitDecision = hasExplicitKeeperDecision(selectedCluster, d.decisions);
-  const deletionWorkflow = buildDeletionWorkflowModel(d.allClusters, d.preview, d.decisions, deleteAttemptResults);
+  const showFinalization = appView === "finalize" && d.status === "completed";
+  const deletionWorkflow = useMemo(
+    () => showFinalization
+      ? buildDeletionWorkflowModel(d.allClusters, d.preview, d.decisions, deleteAttemptResults)
+      : null,
+    [showFinalization, d.allClusters, d.preview, d.decisions, deleteAttemptResults],
+  );
   const workflowSteps = useMemo(
     () => getWorkflowStepState({
       appView,
@@ -212,7 +222,7 @@ function AppContent() {
     try {
       const execution = await api.executeDelete(d.sessionId, targetIds);
       setDeleteAttemptResults((prev) => mergeDeleteAttemptResults(prev, execution.results));
-      await d.refreshData(d.sessionId, d.selectedTab);
+      await d.refreshData(d.sessionId);
       await refreshFeedbackSummary();
       if(appView === "finalize") setAppView("review"); // Return to IDE mode after mass delete
     } catch (err) {
@@ -337,45 +347,47 @@ function AppContent() {
                 onStartReview={() => setAppView("review")}
               />
             )}
-            {appView === "review" && d.status === "completed" && (
-              <div className="ide-workspace" data-testid="review-workspace">
-                <ClusterList
-                  clusters={d.clusters}
-                  selectedClusterId={d.selectedClusterId}
-                  setSelectedClusterId={d.setSelectedClusterId}
-                  decisions={d.decisions}
-                  selectedTab={d.selectedTab}
-                  setSelectedTab={d.setSelectedTab}
-                />
-                <div className="ide-main" data-testid="review-main">
-                  <DiffWorkspace
-                    key={`${d.selectedTab}-${d.selectedClusterId ?? "empty"}`}
-                    cluster={selectedCluster}
-                    currentKeeperId={currentKeeperId}
-                    hasExplicitDecision={hasExplicitDecision}
-                    handleDecision={updateClusterDecision}
-                    clearDecision={clearClusterDecision}
-                    openExplorer={openExplorer}
-                    previewCount={d.preview.total_count}
-                    onOpenFinalize={() => setAppView("finalize")}
-                    onExecuteMassDelete={() => executeDelete()}
-                    isExecuting={executingDelete}
+            <React.Suspense fallback={<div role="status">טוען את סביבת העבודה…</div>}>
+              {appView === "review" && d.status === "completed" && (
+                <div className="ide-workspace" data-testid="review-workspace">
+                  <ClusterList
+                    clusters={d.clusters}
+                    selectedClusterId={d.selectedClusterId}
+                    setSelectedClusterId={d.setSelectedClusterId}
+                    decisions={d.decisions}
+                    selectedTab={d.selectedTab}
+                    setSelectedTab={d.setSelectedTab}
                   />
+                  <div className="ide-main" data-testid="review-main">
+                    <DiffWorkspace
+                      key={`${d.selectedTab}-${d.selectedClusterId ?? "empty"}`}
+                      cluster={selectedCluster}
+                      currentKeeperId={currentKeeperId}
+                      hasExplicitDecision={hasExplicitDecision}
+                      handleDecision={updateClusterDecision}
+                      clearDecision={clearClusterDecision}
+                      openExplorer={openExplorer}
+                      previewCount={d.preview.total_count}
+                      onOpenFinalize={() => setAppView("finalize")}
+                      onExecuteMassDelete={() => executeDelete()}
+                      isExecuting={executingDelete}
+                    />
+                  </div>
                 </div>
-              </div>
-            )}
-            {appView === "finalize" && d.status === "completed" && (
-              <FinalizeDeletionScreen
-                workflow={deletionWorkflow}
-                onExecute={executeDelete}
-                isExecuting={executingDelete}
-                openExplorer={openExplorer}
-                onKeepAllCopies={clearClusterDecision}
-                feedbackSummary={feedbackSummary}
-                onExportFeedback={exportFeedbackData}
-                onClearFeedbackHistory={clearFeedbackHistory}
-              />
-            )}
+              )}
+              {showFinalization && (
+                <FinalizeDeletionScreen
+                  workflow={deletionWorkflow}
+                  onExecute={executeDelete}
+                  isExecuting={executingDelete}
+                  openExplorer={openExplorer}
+                  onKeepAllCopies={clearClusterDecision}
+                  feedbackSummary={feedbackSummary}
+                  onExportFeedback={exportFeedbackData}
+                  onClearFeedbackHistory={clearFeedbackHistory}
+                />
+              )}
+            </React.Suspense>
           </div>
         </div>
       </Layout.Content>

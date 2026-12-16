@@ -1,3 +1,5 @@
+import hashlib
+import io
 import logging
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Set, Sequence, Tuple
@@ -42,6 +44,8 @@ class MLSimilarityModel:
         'comp_add_meta_sim_length', 'comp_add_meta_sim_date', 'comp_add_meta_sim_tracknumber', 'comp_add_meta_sim_genre', 'comp_add_meta_sim_media', 'comp_add_meta_sim_composer', 'comp_add_meta_sim_encodedby', 'comp_add_meta_sim_discnumber', 'comp_add_meta_sim_organization', 'comp_add_meta_sim_grouping', 'comp_add_meta_sim_bpm', 'comp_add_meta_sim_copyright', 'comp_add_meta_sim_barcode', 'comp_add_meta_sim_conductor', 'comp_add_meta_sim_website', 'comp_add_meta_sim_version', 'comp_add_meta_sim_compilation', 'comp_add_meta_sim_titlesort', 'comp_add_meta_sim_albumsort', 'comp_add_meta_sim_lyricist', 'comp_add_meta_sim_isrc', 'comp_add_meta_sim_author', 'comp_add_meta_sim_originaldate'
     ]
 
+    _column = {name: index for index, name in enumerate(EXPECTED_FEATURE_NAMES_ORDERED)}
+
     # Specific additional metadata tags the model expects, derived from the CSV header
     _EXPECTED_ADD_META_SIM_TAGS = [
         'length', 'date', 'tracknumber', 'genre', 'media', 'composer', 'encodedby', 
@@ -51,8 +55,26 @@ class MLSimilarityModel:
     ]
 
 
+    # Resolve all offsets from the named training schema, including the
+    # metadata tail. A changed model schema must never silently shift a score.
+    _triples = tuple(
+        (name[3:], i) for i, name in enumerate(EXPECTED_FEATURE_NAMES_ORDERED) if name.startswith("f1_")
+    )
+    _metadata_columns = {
+        name.removeprefix("comp_add_meta_sim_"): i
+        for i, name in enumerate(EXPECTED_FEATURE_NAMES_ORDERED)
+        if name.startswith("comp_add_meta_sim_")
+    }
+    _comparison_columns = tuple(
+        (name.removeprefix("comp_").removesuffix("_similarity"), i)
+        for i, name in enumerate(EXPECTED_FEATURE_NAMES_ORDERED)
+        if name.startswith("comp_") and name.endswith("_similarity")
+        and name not in ("comp_avg_add_meta_similarity", "comp_count_high_add_meta_similarity", "comp_other_files_similarity")
+    )
+
     def __init__(self, model_path: Path = config.ML_MODEL_FILE):
         self.model_path = model_path
+        self.model_digest: bytes | None = None
         self.resolved_model_path: Optional[Path] = None
         self.model = None
         self.model_loaded = False
@@ -72,7 +94,20 @@ class MLSimilarityModel:
                 )
                 return
             self.resolved_model_path = existing_path
-            self.model = joblib.load(existing_path)
+            # Hash the very bytes being loaded, not filesystem timestamps.
+            # Legacy multi-file joblib artifacts still use the path loader.
+            if existing_path.suffix == ".joblib" and existing_path.stat().st_size <= 16 * 1024 * 1024:
+                payload = existing_path.read_bytes()
+                try:
+                    self.model = joblib.load(io.BytesIO(payload))
+                except (ValueError, KeyError, TypeError):
+                    self.model = joblib.load(existing_path)
+                else:
+                    model_type = type(self.model)
+                    if (model_type.__module__, model_type.__name__) == ("lightgbm.sklearn", "LGBMRegressor"):
+                        self.model_digest = hashlib.sha256(payload).digest()
+            else:
+                self.model = joblib.load(existing_path)
             self._configure_model_runtime()
             self.model_loaded = True
             logger.info(f"ML similarity model loaded successfully from: {existing_path}")
@@ -111,10 +146,12 @@ class MLSimilarityModel:
         if not isinstance(set1, set) or not isinstance(set2, set):
             logger.warning(f"Jaccard index calculation received non-set types: {type(set1)}, {type(set2)}")
             return 0.0
-        if not set1 and not set2:
-            return 1.0
+        if not set1 or not set2:
+            return 1.0 if not set1 and not set2 else 0.0
+        if len(set1) == len(set2) == 1:
+            return 1.0 if set1 == set2 else 0.0
         intersection_len = len(set1.intersection(set2))
-        union_len = len(set1.union(set2))
+        union_len = len(set1) + len(set2) - intersection_len
         return intersection_len / union_len if union_len > 0 else 0.0
 
     def _ml_calculate_folder_stats(self, folder_info: FolderInfo) -> Dict[str, float]:
@@ -171,20 +208,22 @@ class MLSimilarityModel:
             return cached
 
         other_files_details: List[Dict[str, Any]] = folder_info.other_files
+        stats = self._ml_calculate_folder_stats(folder_info)
+        stats["parent_folder_name_len"] = len(folder_info.parent_folder_name or "")
+        stats["num_other_files"] = len(other_files_details)
+        numeric = []
+        for field, _ in self._triples:
+            value = stats[field] if field in stats else getattr(folder_info, field)
+            numeric.append(value if value is not None else 0.0)
         entry = {
-            "stats": self._ml_calculate_folder_stats(folder_info),
+            "numeric": tuple(numeric),
+            "total_duration": stats["total_duration"],
+            "total_other_file_size_bytes": stats["total_other_file_size_bytes"],
             "parent_name": folder_info.parent_folder_name or "",
             "parent_words": self._extract_word_set(folder_info.parent_folder_name),
             "other_files_details": other_files_details,
             "other_files_names": {f['name'] for f in other_files_details},
             "other_files_map": {f['name']: f for f in other_files_details},
-            "quality_fields": {
-                'quality_score': folder_info.quality_score,
-                'hebrew_metadata_ratio': folder_info.hebrew_metadata_ratio,
-                'metadata_completeness_ratio': folder_info.metadata_completeness_ratio,
-                'lossless_ratio': folder_info.lossless_ratio,
-                'lyrics_ratio': folder_info.lyrics_ratio,
-            },
         }
         self._folder_feature_cache[folder_info.path] = entry
         return entry
@@ -199,95 +238,40 @@ class MLSimilarityModel:
             logger.warning("Missing data for ML feature preparation.")
             return None
 
-        features: Dict[str, Any] = {}
-
         try:
             folder1_cache = self._get_folder_feature_cache_entry(folder1_info)
             folder2_cache = self._get_folder_feature_cache_entry(folder2_info)
+            col = self._column
+            row = [0.0] * len(self.EXPECTED_FEATURE_NAMES_ORDERED)
+            for (_, index), first, second in zip(self._triples, folder1_cache["numeric"], folder2_cache["numeric"]):
+                row[index] = first
+                row[index + 1] = second
+                row[index + 2] = abs(first - second)
 
-            # Basic Bitrate
-            f1_avg_bitrate = folder1_info.avg_bitrate if folder1_info.avg_bitrate is not None else 0.0
-            f2_avg_bitrate = folder2_info.avg_bitrate if folder2_info.avg_bitrate is not None else 0.0
-            features['f1_avg_bitrate'] = f1_avg_bitrate
-            features['f2_avg_bitrate'] = f2_avg_bitrate
-            features['diff_avg_bitrate'] = abs(f1_avg_bitrate - f2_avg_bitrate)
-
-            # Jaccard Indices
-            features['jaccard_unique_artists'] = self._calculate_jaccard_index(folder1_info.unique_artists, folder2_info.unique_artists)
-            features['jaccard_unique_albums'] = self._calculate_jaccard_index(folder1_info.unique_albums, folder2_info.unique_albums)
-
-            # Generic Scores
-            f1_gen_fname_score = folder1_info.generic_filename_score if folder1_info.generic_filename_score is not None else 0.0
-            f2_gen_fname_score = folder2_info.generic_filename_score if folder2_info.generic_filename_score is not None else 0.0
-            features['f1_generic_filename_score'] = f1_gen_fname_score
-            features['f2_generic_filename_score'] = f2_gen_fname_score
-            features['diff_generic_filename_score'] = abs(f1_gen_fname_score - f2_gen_fname_score)
-
-            f1_gen_title_score = folder1_info.generic_title_score if folder1_info.generic_title_score is not None else 0.0
-            f2_gen_title_score = folder2_info.generic_title_score if folder2_info.generic_title_score is not None else 0.0
-            features['f1_generic_title_score'] = f1_gen_title_score
-            features['f2_generic_title_score'] = f2_gen_title_score
-            features['diff_generic_title_score'] = abs(f1_gen_title_score - f2_gen_title_score)
-
-            # Folder Stats
-            folder1_stats = folder1_cache["stats"]
-            folder2_stats = folder2_cache["stats"]
-            for stat_key in ["avg_duration", "std_duration", "min_duration", "max_duration", "total_duration",
-                             "std_bitrate", "min_bitrate", "max_bitrate",
-                             "avg_other_file_size_bytes", "total_other_file_size_bytes"]:
-                s1_val = folder1_stats[stat_key]
-                s2_val = folder2_stats[stat_key]
-                features[f'f1_{stat_key}'] = s1_val
-                features[f'f2_{stat_key}'] = s2_val
-                features[f'diff_{stat_key}'] = abs(s1_val - s2_val)
-                if stat_key == "total_duration":
-                    if s1_val == 0 and s2_val == 0: features['ratio_total_duration'] = 1.0
-                    else: features['ratio_total_duration'] = min(s1_val, s2_val) / max(1.0, s1_val, s2_val)
-                if stat_key == "total_other_file_size_bytes":
-                    if s1_val == 0 and s2_val == 0: features['ratio_total_other_file_size_bytes'] = 1.0
-                    else: features['ratio_total_other_file_size_bytes'] = min(s1_val,s2_val) / max(1.0, s1_val, s2_val)
-            
-            # Parent Folder Name
-            f1_parent_name = folder1_cache["parent_name"]
-            f2_parent_name = folder2_cache["parent_name"]
-            features['f1_parent_folder_name_len'] = len(f1_parent_name) if f1_parent_name else 0
-            features['f2_parent_folder_name_len'] = len(f2_parent_name) if f2_parent_name else 0
-            features['diff_parent_folder_name_len'] = abs(features['f1_parent_folder_name_len'] - features['f2_parent_folder_name_len'])
-            features['parent_folder_names_match'] = 1.0 if f1_parent_name and f1_parent_name == f2_parent_name else 0.0
-            features['jaccard_parent_folder_names'] = self._calculate_jaccard_index(
-                folder1_cache["parent_words"],
-                folder2_cache["parent_words"],
+            row[col["jaccard_unique_artists"]] = self._calculate_jaccard_index(
+                folder1_info.unique_artists, folder2_info.unique_artists
             )
+            row[col["jaccard_unique_albums"]] = self._calculate_jaccard_index(
+                folder1_info.unique_albums, folder2_info.unique_albums
+            )
+            for field, target in (("total_duration", "ratio_total_duration"),
+                                  ("total_other_file_size_bytes", "ratio_total_other_file_size_bytes")):
+                first, second = folder1_cache[field], folder2_cache[field]
+                row[col[target]] = 1.0 if first == second == 0 else min(first, second) / max(1.0, first, second)
 
-            # Quality Related Fields
-            quality_related_fields_map = {
-                field: (
-                    folder1_cache["quality_fields"].get(field),
-                    folder2_cache["quality_fields"].get(field),
-                )
-                for field in folder1_cache["quality_fields"].keys()
-            }
-            for field, (val1, val2) in quality_related_fields_map.items():
-                v1 = val1 if val1 is not None else 0.0
-                v2 = val2 if val2 is not None else 0.0
-                features[f'f1_{field}'] = v1
-                features[f'f2_{field}'] = v2
-                features[f'diff_{field}'] = abs(v1 - v2)
-
-            # Other Files Details
-            f1_other_files_details: List[Dict[str, Any]] = folder1_cache["other_files_details"]
-            f2_other_files_details: List[Dict[str, Any]] = folder2_cache["other_files_details"]
+            parent = folder1_cache["parent_name"]
+            row[col["parent_folder_names_match"]] = 1.0 if parent and parent == folder2_cache["parent_name"] else 0.0
+            row[col["jaccard_parent_folder_names"]] = self._calculate_jaccard_index(
+                folder1_cache["parent_words"], folder2_cache["parent_words"]
+            )
             f1_other_files_names = folder1_cache["other_files_names"]
             f2_other_files_names = folder2_cache["other_files_names"]
-            features['f1_num_other_files'] = len(f1_other_files_details)
-            features['f2_num_other_files'] = len(f2_other_files_details)
-            features['diff_num_other_files'] = abs(features['f1_num_other_files'] - features['f2_num_other_files'])
-            if max(features['f1_num_other_files'], features['f2_num_other_files']) > 0:
-                features['ratio_num_other_files'] = min(features['f1_num_other_files'], features['f2_num_other_files']) / \
-                                                    max(1.0, features['f1_num_other_files'], features['f2_num_other_files'])
-            else: features['ratio_num_other_files'] = 1.0
-            features['jaccard_other_file_names'] = self._calculate_jaccard_index(f1_other_files_names, f2_other_files_names)
-
+            n1 = len(folder1_cache["other_files_details"])
+            n2 = len(folder2_cache["other_files_details"])
+            row[col["ratio_num_other_files"]] = min(n1, n2) / max(n1, n2) if n1 or n2 else 1.0
+            row[col["jaccard_other_file_names"]] = self._calculate_jaccard_index(
+                f1_other_files_names, f2_other_files_names
+            )
             common_other_file_names = f1_other_files_names.intersection(f2_other_files_names)
             other_files_hash_match_count = 0
             other_files_size_similarity_sum = 0.0
@@ -303,50 +287,36 @@ class MLSimilarityModel:
                     if s1 > 0 and s2 > 0:
                         ratio = min(s1, s2) / max(s1, s2)
                         other_files_size_similarity_sum += 1.0 if ratio >= 0.95 else ratio * ratio
-                    elif s1 == 0 and s2 == 0: other_files_size_similarity_sum += 1.0
-            
-            num_common_other_files = len(common_other_file_names)
-            features['other_files_common_hash_ratio'] = other_files_hash_match_count / num_common_other_files if num_common_other_files > 0 else 0.0
-            features['other_files_common_avg_size_similarity'] = other_files_size_similarity_sum / num_common_other_files if num_common_other_files > 0 else 0.0
+                    elif s1 == 0 and s2 == 0:
+                        other_files_size_similarity_sum += 1.0
 
-            # Comparison Result Scores
-            sim_scores = comparison_result.similarity_scores # This is FolderComparisonResult.similarity_scores
-            comp_feature_keys = [
-                'file_hash', 'file_size', 'filename', 'title', 'album',
-                'artist', 'albumartist', 'folder_name', 'album_art_hash', 'duration'
-            ]
-            for key in comp_feature_keys:
-                features[f'comp_{key}_similarity'] = sim_scores.get(key, 0.0)
-            features['comp_other_files_similarity'] = sim_scores.get('other_files_similarity', 0.0)
-            
-            add_meta_details = sim_scores.get('additional_metadata_details', {})
-            if isinstance(add_meta_details, dict) and add_meta_details: # Check if dict and not empty
-                features['comp_avg_add_meta_similarity'] = sum(add_meta_details.values()) / len(add_meta_details)
-                features['comp_count_high_add_meta_similarity'] = sum(1 for v in add_meta_details.values() if v >= 0.8)
-            else:
-                features['comp_avg_add_meta_similarity'] = 0.0
-                features['comp_count_high_add_meta_similarity'] = 0.0
-            
-            for meta_tag in self._EXPECTED_ADD_META_SIM_TAGS:
-                # In comparison_result.similarity_scores, additional_metadata_details stores keys like 'length', 'date' directly.
-                # The dataset feature name is 'comp_add_meta_sim_length'.
-                # So, we use `meta_tag` to lookup in `add_meta_details` and construct the feature name.
-                feature_name = f'comp_add_meta_sim_{meta_tag}'
-                features[feature_name] = add_meta_details.get(meta_tag, 0.0) if isinstance(add_meta_details, dict) else 0.0
+                common_count = len(common_other_file_names)
+                row[col["other_files_common_hash_ratio"]] = other_files_hash_match_count / common_count
+                row[col["other_files_common_avg_size_similarity"]] = other_files_size_similarity_sum / common_count
 
+            scores = comparison_result.similarity_scores
+            for key, index in self._comparison_columns:
+                row[index] = scores.get(key, 0.0)
+            row[col["comp_other_files_similarity"]] = scores.get("other_files_similarity", 0.0)
+            details = scores.get("additional_metadata_details")
+            if isinstance(details, dict) and details:
+                row[col["comp_avg_add_meta_similarity"]] = sum(details.values()) / len(details)
+                row[col["comp_count_high_add_meta_similarity"]] = sum(1 for v in details.values() if v >= 0.8)
+                for tag, value in details.items():
+                    index = self._metadata_columns.get(tag)
+                    if index is not None:
+                        row[index] = value
 
-            # Create ordered list of feature values
-            feature_values_ordered = []
-            for feature_name in self.EXPECTED_FEATURE_NAMES_ORDERED:
-                # All features should now be in the `features` dict.
-                # Default to 0.0 if a feature was somehow missed, though ideally all are calculated.
-                val = features.get(feature_name, 0.0)
-                if val is None: # Ensure no None reaches the model input matrix.
-                    logger.warning(f"Feature '{feature_name}' had None value for pair "
-                                   f"{folder1_info.path.name} and {folder2_info.path.name}. Defaulting to 0.0.")
-                    val = 0.0
-                feature_values_ordered.append(val)
-            return [float(value) for value in feature_values_ordered]
+            try:
+                return list(map(float, row))
+            except TypeError:
+                for i, value in enumerate(row):
+                    if value is None:
+                        logger.warning("Missing feature %s for %s and %s. Defaulting to 0.0.",
+                                       self.EXPECTED_FEATURE_NAMES_ORDERED[i],
+                                       folder1_info.path.name, folder2_info.path.name)
+                        row[i] = 0.0
+                return list(map(float, row))
 
         except Exception as e:
             logger.error(f"Error preparing features for ML prediction "
@@ -367,6 +337,23 @@ class MLSimilarityModel:
         feature_rows: List[List[float]] = []
         feature_indexes: List[int] = []
 
+        def predict_batch() -> bool:
+            matrix = np.asarray(feature_rows, dtype=np.float64)
+            if not np.isfinite(matrix).all():
+                logger.warning("Non-finite values found in ML features. Replacing them with 0.0 before prediction.")
+                np.nan_to_num(matrix, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            try:
+                predictions = np.asarray(self.model.predict(matrix), dtype=np.float64)
+                clipped = np.clip(predictions, 0.0, 100.0)
+                for row_index, score in zip(feature_indexes, clipped.tolist()):
+                    scores[row_index] = float(score)
+            except Exception as e:
+                logger.error("Error during ML batch prediction: %s", e, exc_info=True)
+                return False
+            feature_indexes.clear()
+            feature_rows.clear()
+            return True
+
         for index, (folder1_info, folder2_info, comparison_result) in enumerate(pair_inputs):
             feature_vector = self._build_feature_vector(folder1_info, folder2_info, comparison_result)
             if feature_vector is None:
@@ -379,26 +366,13 @@ class MLSimilarityModel:
             feature_rows.append(feature_vector)
             feature_indexes.append(index)
 
-        if not feature_rows:
-            return scores
+            # Batch by valid rows (not input offsets). A missing feature
+            # never shifts predictions or changes a subsequent batch boundary.
+            if len(feature_rows) == self.prediction_batch_size and not predict_batch():
+                return scores
 
-        features_matrix = np.asarray(feature_rows, dtype=np.float64)
-        if not np.isfinite(features_matrix).all():
-            logger.warning("Non-finite values found in ML features. Replacing them with 0.0 before prediction.")
-            features_matrix = np.nan_to_num(features_matrix, nan=0.0, posinf=0.0, neginf=0.0)
-
-        try:
-            for start in range(0, len(feature_indexes), self.prediction_batch_size):
-                stop = start + self.prediction_batch_size
-                batch_indexes = feature_indexes[start:stop]
-                batch_matrix = features_matrix[start:stop]
-                batch_predictions = np.asarray(self.model.predict(batch_matrix), dtype=np.float64)
-                batch_predictions = np.clip(batch_predictions, 0.0, 100.0)
-                for row_index, predicted_score in zip(batch_indexes, batch_predictions.tolist()):
-                    scores[row_index] = float(predicted_score)
-        except Exception as e:
-            logger.error("Error during ML batch prediction: %s", e, exc_info=True)
-
+        if feature_rows:
+            predict_batch()
         return scores
 
     def predict_similarity_for_pair(self,

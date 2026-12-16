@@ -1,6 +1,44 @@
 from difflib import SequenceMatcher
-# יבוא פונקציה לקריאת עץ תיקיות
-from os.path import join, getsize
+from rapidfuzz import fuzz, process
+
+
+def _best_match(text, choices, threshold):
+    """Use a longest-common-subsequence bound, then score exactly.
+
+    SequenceMatcher's matching blocks form a common subsequence. Its
+    score cannot exceed the normalized Indel similarity. Use a little
+    slack at floating point boundaries and break exact ties by input order.
+    """
+    if not choices:
+        raise ValueError("max() arg is an empty sequence")
+    if all(item == text for item in choices):
+        raise IndexError("list index out of range")
+
+    best, best_score, best_index = None, -1.0, len(choices)
+    cutoff = max(0, int(threshold * 100) - 1)
+    limit = 8
+    leaders = process.extract(text, choices, scorer=fuzz.ratio, score_cutoff=cutoff, limit=limit)
+
+    def consider(item, upper_bound, index):
+        nonlocal best, best_score, best_index
+        if item == text or upper_bound + 1e-8 < best_score * 100:
+            return
+        score = SequenceMatcher(None, text, item).ratio()
+        if score >= threshold and (score > best_score or (score == best_score and index < best_index)):
+            best, best_score, best_index = item, score, index
+
+    for choice in leaders:
+        consider(*choice)
+    # A full shortlist is only sufficient if the remaining upper bounds
+    # are strictly lower. Revisit *all* potential winners and ties otherwise.
+    if len(leaders) == limit and leaders[-1][1] + 1e-8 >= best_score * 100:
+        seen = {index for _, _, index in leaders}
+        cutoff = max(cutoff, int(best_score * 100) - 1)
+        for item, bound, index in process.extract_iter(text, choices, scorer=fuzz.ratio, score_cutoff=cutoff):
+            if index not in seen:
+                consider(item, bound, index)
+    return best, best_score
+
 
 def find_text_similarity(text, text_list):
     """
@@ -16,34 +54,8 @@ def find_text_similarity(text, text_list):
     אייטם 2 - מספר המייצג את רמת הדמיון
     אייטם 3 - כרגע מחזיר "None"
     """
-    # יצירת רשימת דמיונים
-    similarity_list = []
-    for item in text_list:
-        # יצירת אובייקט שמשמש לזיהוי דמיון בין המחרוזות
-        sequence_matcher = SequenceMatcher(None, text, item)
-        # חישוב אחוז הדמיון בין המחרוזות
-        similarity = sequence_matcher.ratio()
-        # הוספת הדמיון לרשימת הדמיונים
-        similarity_list.append(similarity)
-
-    # יצירת רשימה עם המחרוזות ורמת הדמיון שלהם
-    num = 0
-    sum_list = []
-    for item in text_list:
-        name_num = (similarity_list[num], item)
-        sum_list.append(name_num)
-        num += 1
-    sum_list.sort(reverse=True)
-        
-    # מציאת הדמיון המקסימלי ודילוג על זיהוי מלא
-    max_similarity = max(similarity_list)
-    if  max_similarity == 1.0:
-        max_similarity = sorted(set(similarity_list))[-2]
-    
-    # מציאת המחרוזת הדומה ביותר ודילוג על מחרוזת זהה לחלוטין
-    most_similar_string = text_list[similarity_list.index(max_similarity)]
-
-    return most_similar_string, max_similarity, None
+    best, best_score = _best_match(text, text_list, 0.0)
+    return best, best_score, None
 
 
 # הפונקציה מקבלת ערכי מספרים מפונקציית "find_text_similarity"
@@ -63,9 +75,6 @@ def similarity_sure(text, text_list, Similarity_sure=True):
 תוצאה:
     "True" + שם המחרוזת הדומה ביותר' או "False" + "None"
     """
-    # הפעלת הפונקציה לזיהוי דמיון בין מחרוזות וקבלת ערכי משתנים
-    most_similar_string, max_similarity, sum_list = find_text_similarity(text, text_list)
-    
     # ניתוח ערכי המשתנים בהתאם לאורך המחרוזת
     str_len = len(text.replace(" ", ""))
 
@@ -74,12 +83,9 @@ def similarity_sure(text, text_list, Similarity_sure=True):
         Required_level_similarity = 1.0 - (str_len * 0.02)
     elif Similarity_sure == True:
         Required_level_similarity = 1.0 - (str_len * 0.01)
-    
-    # אם רמת הדמיון מספקת, החזר אמת, אם לא החזר שקר
-    if max_similarity >= Required_level_similarity:
-        return True, most_similar_string
-    else:
-        return False, None
+
+    best, _ = _best_match(text, text_list, Required_level_similarity)
+    return best is not None, best
 
 
 def main():

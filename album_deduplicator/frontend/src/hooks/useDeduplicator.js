@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, startTransition } from "react";
+import { useRef, useLayoutEffect, useState, useEffect, useCallback, startTransition } from "react";
 import * as api from "../api";
 import { clusterMatchesReviewTab, getActiveKeeperId, hasExplicitKeeperDecision } from "../utils";
 
@@ -82,20 +82,31 @@ export function useDeduplicator() {
     setSessionIdState(nextSessionId);
     writeStoredSessionId(nextSessionId);
   }, []);
-  const refreshData = useCallback(async (sid, tab) => {
+  const revision = useRef(0);
+  const decisionQueue = useRef(Promise.resolve());
+  const view = useRef(null);
+  useLayoutEffect(() => {
+    view.current = { sessionId, selectedTab };
+    return () => {
+      revision.current += 1;
+      view.current = null;
+    };
+  }, [sessionId, selectedTab]);
+
+  const refreshData = useCallback(async (sid, tab = view.current?.selectedTab) => {
+    if (sid !== view.current?.sessionId || tab !== view.current?.selectedTab) return;
+    const request = ++revision.current;
     try {
-      const apiBucket = tab === "completed" ? "all" : tab;
-      const clusterRequests = apiBucket === "all"
-        ? [api.getClusters(sid, "all"), Promise.resolve(null)]
-        : [api.getClusters(sid, apiBucket), api.getClusters(sid, "all")];
-      const [sessionData, clustersData, previewData, allClustersData] = await Promise.all([
+      // The all bucket is already required for decisions and the final
+      // preview. Its order matches every server-side bucket filter.
+      const [sessionData, clustersData, previewData] = await Promise.all([
         api.getAnalysisSession(sid),
-        clusterRequests[0],
+        api.getClusters(sid, "all"),
         api.getDeletePreview(sid),
-        clusterRequests[1],
       ]);
-      const fullClusters = apiBucket === "all" ? clustersData.clusters : (allClustersData?.clusters ?? []);
-      const visibleClusters = (clustersData.clusters ?? []).filter((cluster) => clusterMatchesReviewTab(cluster, tab));
+      if (request !== revision.current) return;
+      const fullClusters = clustersData.clusters ?? [];
+      const visibleClusters = fullClusters.filter((cluster) => clusterMatchesReviewTab(cluster, tab));
       startTransition(() => {
         setSummary(sessionData);
         setProgress(sessionData.progress);
@@ -121,7 +132,7 @@ export function useDeduplicator() {
         setSelectedClusterId(prev => visibleClusters.some(c => c.cluster_id === prev) ? prev : visibleClusters[0]?.cluster_id ?? null);
       });
     } catch (err) {
-      setError(err.message);
+      if (request === revision.current) setError(err.message);
     }
   }, []);
   useEffect(() => {
@@ -135,9 +146,6 @@ export function useDeduplicator() {
         setStatus(sessionData.status);
         setSummary(sessionData);
         setProgress(sessionData.progress);
-        if (sessionData.status === "completed") {
-          await refreshData(sessionId, selectedTab);
-        }
       } catch {
         if (!active) return;
         setSessionId(null);
@@ -148,7 +156,7 @@ export function useDeduplicator() {
     return () => {
       active = false;
     };
-  }, [sessionId, selectedTab, setSessionId, status, refreshData]);
+  }, [sessionId, setSessionId, status]);
   useEffect(() => {
     if (!sessionId) return;
     const events = api.getEventSource(sessionId);
@@ -156,10 +164,9 @@ export function useDeduplicator() {
       setProgress(JSON.parse(e.data));
       setStatus("running");
     });
-    events.addEventListener("completed", async () => {
-      setStatus("completed");
-      await refreshData(sessionId, selectedTab);
-    });
+    // The completed-status effect below loads results once for both
+    // session restoration and a live transition to completed.
+    events.addEventListener("completed", () => setStatus("completed"));
     events.addEventListener("failed", (e) => {
       setStatus("failed");
       setError(JSON.parse(e.data).error ?? "הניתוח נכשל.");
@@ -203,6 +210,8 @@ export function useDeduplicator() {
     const visibleFolderIds = cluster
       ? cluster.albums.filter((album) => !album.is_deleted).map((album) => album.folder_id)
       : [];
+    const decisionView = view.current;
+    revision.current += 1;
     const nextDecisions = { ...decisions, [clusterId]: keeperId };
     let nextDeleteFolderIds = [];
     if (keeperId) {
@@ -232,7 +241,15 @@ export function useDeduplicator() {
           delete_folder_ids: kid ? (nextDeleteSelections[cid] ?? []) : [],
         })),
       };
-      const nextPreview = await api.updateDecisions(sessionId, payload);
+      const write = decisionQueue.current.then(() => api.updateDecisions(sessionId, payload));
+      decisionQueue.current = write.catch(() => {});
+      const queued = decisionQueue.current;
+      const nextPreview = await write;
+      if (queued !== decisionQueue.current) return;
+      if (decisionView !== view.current) {
+        if (sessionId === view.current?.sessionId) await refreshData(sessionId, view.current.selectedTab);
+        return;
+      }
       setPreview(nextPreview);
       await refreshData(sessionId, selectedTab);
     } catch (err) {

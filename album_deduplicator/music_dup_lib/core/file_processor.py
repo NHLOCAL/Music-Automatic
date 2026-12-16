@@ -1,8 +1,9 @@
 import hashlib
+import stat
 import random
 import logging
 from pathlib import Path
-from typing import Iterable, Optional, Tuple, Dict, Any
+from typing import Iterable, Optional, Tuple, Dict, Any, Set
 
 
 class _DummyPillowError(Exception):
@@ -54,6 +55,7 @@ from ..models import FileInfo
 logger = logging.getLogger(__name__)
 
 class FileProcessor:
+    ART_SEARCH_LIMIT = 5
 
 
     def __init__(self, enable_hashing: bool = config.ENABLE_HASHING, full_hash_scan: bool = False):
@@ -64,9 +66,19 @@ class FileProcessor:
             self.hashing_strategy = "full" if self.full_hash_scan else "partial"
         self._album_art_hash_cache: Dict[Path, Optional[str]] = {}
 
-    def process_file(self, filepath: Path) -> Optional[FileInfo]:
+    def process_file(
+        self, filepath: Path, *, without_art: Optional[Set[Path]] = None
+    ) -> Optional[FileInfo]:
 
-        if not filepath.is_file():
+        try:
+            file_stat = filepath.stat()
+        except (OSError, ValueError):
+            # Preserve Path.is_file's platform-specific handling of errors.
+            if not filepath.is_file():
+                logger.warning(f"File not found or is not a file: {filepath}")
+                return None
+            file_stat = filepath.stat()
+        if not stat.S_ISREG(file_stat.st_mode):
             logger.warning(f"File not found or is not a file: {filepath}")
             return None
 
@@ -76,15 +88,11 @@ class FileProcessor:
             return None
 
         filename = filepath.name
-        try:
-            file_size_bytes = filepath.stat().st_size
-        except OSError as e:
-            logger.error(f"Error getting file size for {filepath}: {e}")
-            file_size_bytes = 0
+        file_size_bytes = file_stat.st_size
         size_mb = file_size_bytes / (1024 * 1024) if file_size_bytes > 0 else 0.0
         file_hash = self._calculate_hash(filepath, file_size=file_size_bytes) if self.enable_hashing else None
 
-        metadata = self._extract_metadata(filepath)
+        metadata = self._extract_metadata(filepath, without_art)
 
         # Check for core metadata completeness and fix jibrish
         title = fix_jibrish_text(metadata.get('title'))
@@ -118,10 +126,12 @@ class FileProcessor:
             has_lyrics=has_lyrics,
             is_lossless=is_lossless
         )
-        logger.debug(f"Processed file: {filename} -> {file_info}")
+        logger.debug("Processed file: %s -> %s", filename, file_info)
         return file_info
 
-    def _extract_metadata(self, filepath: Path) -> Dict[str, Any]:
+    def _extract_metadata(
+        self, filepath: Path, without_art: Optional[Set[Path]] = None
+    ) -> Dict[str, Any]:
 
         metadata: Dict[str, Any] = {'all_tags': {}} # Explicitly typed
         try:
@@ -147,7 +157,10 @@ class FileProcessor:
 
                 metadata['all_tags'] = current_tags
 
-                self._augment_metadata_from_detailed_tags(filepath, metadata)
+                # Mutagen uses the same full reader in both modes for FLAC.
+                # EasyMP3, in contrast, hides ID3 frames like APIC and USLT.
+                detailed = audio if type(audio) is FLAC else None
+                self._augment_metadata_from_detailed_tags(filepath, metadata, detailed, without_art)
 
 
             else:
@@ -180,14 +193,21 @@ class FileProcessor:
 
         return metadata
 
-    def _augment_metadata_from_detailed_tags(self, filepath: Path, metadata: Dict[str, Any]) -> None:
+    def _augment_metadata_from_detailed_tags(
+        self,
+        filepath: Path,
+        metadata: Dict[str, Any],
+        detailed_audio: Any = None,
+        without_art: Optional[Set[Path]] = None,
+    ) -> None:
         needs_albumartist = not metadata.get('albumartist')
         needs_lyrics_check = 'lyrics' not in metadata.get('all_tags', {})
         if not needs_albumartist and not needs_lyrics_check:
             return
 
         try:
-            detailed_audio = MutagenFile(filepath)
+            if detailed_audio is None:
+                detailed_audio = MutagenFile(filepath)
             if not detailed_audio:
                 return
 
@@ -201,6 +221,17 @@ class FileProcessor:
 
             if needs_lyrics_check and self._detailed_audio_has_lyrics(detailed_audio):
                 metadata.setdefault('all_tags', {})['lyrics'] = "[Present]"
+
+            # Record only confirmed negatives from the same reader and
+            # extension as the embedded art search. Scope is one folder.
+            if without_art is not None:
+                ext = filepath.suffix.lower()
+                if ext == ".flac" and type(detailed_audio) is FLAC and not detailed_audio.pictures:
+                    without_art.add(filepath)
+                elif ext == ".mp3" and type(detailed_audio) is MP3:
+                    tags = detailed_audio.tags
+                    if type(tags) is ID3 and not tags.getall("APIC"):
+                        without_art.add(filepath)
         except Exception as detail_e:
             logger.debug(f"Could not augment detailed metadata for {filepath}: {detail_e}")
 
@@ -261,11 +292,9 @@ class FileProcessor:
         try:
             hasher = hashlib.sha256()
             with open(filepath, 'rb') as f:
-                while True:
-                    chunk = f.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    hasher.update(chunk)
+                buffer = memoryview(bytearray(256 * 1024))
+                while count := f.readinto(buffer):
+                    hasher.update(buffer[:count])
             return hasher.hexdigest()
         except OSError as e:
             logger.error(f"Error calculating full hash for {filepath}: {e}")
@@ -374,7 +403,7 @@ class FileProcessor:
                     if f.is_file() and f.suffix.lower() in config.ALLOWED_EXTENSIONS
                 ])
 
-                for music_file in candidate_music_files[:5]:
+                for music_file in candidate_music_files[:self.ART_SEARCH_LIMIT]:
                     art_hash = self._extract_embedded_art_hash(music_file)
                     if art_hash:
                         logger.debug(f"Found embedded album art in: {music_file.name}")

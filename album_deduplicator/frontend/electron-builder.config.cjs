@@ -24,7 +24,7 @@ module.exports = {
       to: "backend-source/music_dup_lib",
     },
     {
-      from: "../data/lgbm_regressor_model.joblib",
+      from: "../../similarity_model/models/lgbm_regressor_model.joblib",
       to: "backend-source/data/lgbm_regressor_model.joblib",
     },
     {

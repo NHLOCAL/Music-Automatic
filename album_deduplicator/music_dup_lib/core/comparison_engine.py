@@ -1,13 +1,16 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from itertools import combinations
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+
+from rapidfuzz.fuzz import ratio as string_ratio
 
 from .. import config
 from ..models import FileInfo, FolderComparisonResult, FolderInfo
 from ..utils import cached_string_similarity, normalize_filename_for_sort
+from .comparison_plan import ComparisonPlan, ComparisonRunStats
+
 logger = logging.getLogger(__name__)
 
 ComparisonProgressCallback = Callable[[int, int], None]
@@ -20,6 +23,8 @@ COMPARABLE_METADATA_EXCLUDE_KEYS = frozenset(
 class PreparedFileComparisonData:
     file_info: FileInfo
     comparable_tags: Dict[str, Any]
+    filename: str
+    title: str
 
 
 @dataclass(slots=True)
@@ -29,20 +34,36 @@ class PreparedFolderComparisonData:
     other_files_map: Dict[str, Dict[str, Any]]
     other_file_names: FrozenSet[str]
     num_files: int
-
-
-@dataclass(slots=True, frozen=True)
-class ComparisonRunStats:
-    total_pairs: int = 0
-    cached_pairs: int = 0
-    computed_pairs: int = 0
+    # None means values vary across tracks. Empty strings are uniform missing values.
+    uniform_credits: Optional[Tuple[str, str, str]]
 
 
 class ComparisonEngine:
     def __init__(self, enable_hashing: bool = config.ENABLE_HASHING):
         self.enable_hashing = enable_hashing
         self.weights = self._get_adjusted_weights(config.SIMILARITY_WEIGHTS, enable_hashing)
+        self._boost_weights = {
+            'title': self.weights.get('title', config.SIMILARITY_WEIGHTS.get('title',0)),
+            'album': self.weights.get('album', config.SIMILARITY_WEIGHTS.get('album',0)),
+            'artist': self.weights.get('artist', config.SIMILARITY_WEIGHTS.get('artist',0)),
+            'albumartist': self.weights.get('albumartist', config.SIMILARITY_WEIGHTS.get('albumartist',0)),
+            'duration': self.weights.get('duration', config.SIMILARITY_WEIGHTS.get('duration',0)),
+            'folder_name': self.weights.get('folder_name', config.SIMILARITY_WEIGHTS.get('folder_name',0)) * 0.5
+        }
         self.total_base_weight = sum(self.weights.values())
+        # All of these fields are numeric on every non-identical pair. Keep
+        # configuration order and sequential additions for exact rounding.
+        numeric = {
+            "file_hash", "file_size", "filename", "title", "album", "artist",
+            "albumartist", "folder_name", "album_art_hash", "duration", "other_files_similarity",
+        }
+        self._weighted_fields = [(k, w) for k, w in self.weights.items() if k in numeric]
+        self._boost_fields = [(k, w) for k, w in self._boost_weights.items() if w > 0]
+        self._numeric_weight = self._boost_weight = 0.0
+        for _, weight in self._weighted_fields:
+            self._numeric_weight += weight
+        for _, weight in self._boost_fields:
+            self._boost_weight += weight
         self._prepared_folder_cache: Dict[Path, PreparedFolderComparisonData] = {}
         self.last_run_stats = ComparisonRunStats()
         logger.info(f"Comparison Engine initialized. Hashing enabled: {self.enable_hashing}")
@@ -62,9 +83,12 @@ class ComparisonEngine:
             PreparedFileComparisonData(
                 file_info=file_info,
                 comparable_tags=self._extract_comparable_tags(file_info),
+                filename=file_info.filename.lower().strip() if file_info.filename else "",
+                title=file_info.title.lower().strip() if file_info.title else "",
             )
             for file_info in sorted(folder.files, key=lambda item: normalize_filename_for_sort(item.filename))
         )
+        credits = {(f.artist or "", f.albumartist or "", f.album or "") for f in folder.files}
         other_files_map = {item['name']: item for item in folder.other_files}
         prepared = PreparedFolderComparisonData(
             prepared_files=prepared_files,
@@ -72,6 +96,7 @@ class ComparisonEngine:
             other_files_map=other_files_map,
             other_file_names=frozenset(other_files_map.keys()),
             num_files=len(prepared_files),
+            uniform_credits=credits.pop() if len(credits) == 1 else None,
         )
         self._prepared_folder_cache[folder.path] = prepared
         return prepared
@@ -170,52 +195,18 @@ class ComparisonEngine:
         progress_callback: Optional[ComparisonProgressCallback] = None,
         cached_results_map: Optional[Dict[FrozenSet[str], FolderComparisonResult]] = None,
     ) -> List[FolderComparisonResult]:
-        logger.info(f"Starting comparison of {len(all_folders)} folders.")
-        comparison_results: List[FolderComparisonResult] = []
-        cached_results_map = cached_results_map or {}
-        folders_by_file_count: Dict[int, List[FolderInfo]] = defaultdict(list)
-        for folder in all_folders.values():
-            if folder.files:
-                folders_by_file_count[len(folder.files)].append(folder)
+        # Public API for callers that require a materialized list.
+        plan = ComparisonPlan(self, all_folders, cached_results_map or {})
+        return list(plan.results(progress_callback))
 
-        total_pairs = sum(
-            len(group) * (len(group) - 1) // 2
-            for group in folders_by_file_count.values()
-            if len(group) > 1
-        )
-        cached_pairs = 0
-        computed_pairs = 0
-
-        current_index = 0
-        for file_count in sorted(folders_by_file_count):
-            group = folders_by_file_count[file_count]
-            if len(group) < 2:
-                continue
-
-            for folder1, folder2 in combinations(group, 2):
-                current_index += 1
-                cache_key = frozenset({str(folder1.path), str(folder2.path)})
-                cached_result = cached_results_map.get(cache_key)
-                if cached_result is not None:
-                    cached_pairs += 1
-                    comparison_results.append(self._clone_cached_result(cached_result, folder1.path, folder2.path))
-                else:
-                    computed_pairs += 1
-                    comparison_result = self.compare_two_folders(folder1, folder2)
-
-                    if comparison_result:
-                        comparison_results.append(comparison_result)
-
-                if progress_callback:
-                    progress_callback(current_index, total_pairs)
-
-        self.last_run_stats = ComparisonRunStats(
-            total_pairs=total_pairs,
-            cached_pairs=cached_pairs,
-            computed_pairs=computed_pairs,
-        )
-        logger.info(f"Comparison complete. Returning {len(comparison_results)} total processed pairs for caching and further analysis.")
-        return comparison_results
+    def plan_comparisons(
+        self,
+        all_folders: Dict[Path, FolderInfo],
+        cached_results_map: Optional[Dict[FrozenSet[str], FolderComparisonResult]] = None,
+    ) -> ComparisonPlan:
+        plan = ComparisonPlan(self, all_folders, cached_results_map or {})
+        logger.info("Found %d eligible pairs in %d folders", len(plan), len(all_folders))
+        return plan
 
     def compare_two_folders(self, folder1: FolderInfo, folder2: FolderInfo) -> Optional[FolderComparisonResult]:
         prepared_folder1 = self._prepare_folder(folder1)
@@ -264,14 +255,7 @@ class ComparisonEngine:
             logger.debug(f"Hashing enabled, but not all music files have hashes for pair: {folder1.path.name}, {folder2.path.name}, or hash comparison not possible.")
         # If hashing is disabled entirely, 'file_hash' won't be in self.weights due to _get_adjusted_weights
         size_similarity_sum = 0.0
-        for prepared_file1, prepared_file2 in zip(files1, files2):
-            file1 = prepared_file1.file_info
-            file2 = prepared_file2.file_info
-            s1, s2 = file1.size_mb, file2.size_mb
-            if s1 > 0 and s2 > 0:
-                ratio = min(s1, s2) / max(s1, s2)
-                size_similarity_sum += 1.0 if ratio >= 0.95 else ratio * ratio
-        similarity_scores['file_size'] = size_similarity_sum / num_files if num_files > 0 else 0.0
+        similarity_scores['file_size'] = 0.0  # Reserve its original position.
         folder_name_sim = cached_string_similarity(folder1.folder_name, folder2.folder_name)
         similarity_scores['folder_name'] = folder_name_sim
         similarity_scores['album_art_hash'] = 1.0 if folder1.album_art_hash and folder1.album_art_hash == folder2.album_art_hash else 0.0
@@ -288,41 +272,55 @@ class ComparisonEngine:
                                if max_generic_filename > config.GENERIC_NAME_SIMILARITY_THRESHOLD else 1.0
         title_adjustment = (1.0 - (max_generic_title * config.GENERIC_NAME_REDUCTION_FACTOR)) \
                            if max_generic_title > config.GENERIC_NAME_SIMILARITY_THRESHOLD else 1.0
+        first_credits = prepared_folder1.uniform_credits
+        second_credits = prepared_folder2.uniform_credits
+        common_credits = first_credits is not None and second_credits is not None
+        if first_credits is not None and second_credits is not None:
+            artist, albumartist, album = (
+                cached_string_similarity(a, b)
+                for a, b in zip(first_credits, second_credits)
+            )
+
         for prepared_file1, prepared_file2 in zip(files1, files2):
             file1 = prepared_file1.file_info
             file2 = prepared_file2.file_info
-            fn_sim = cached_string_similarity(file1.filename, file2.filename)
-            filename_sim_sum += (fn_sim * filename_adjustment)
-            if file1.title and file2.title:
-                 t_sim = cached_string_similarity(file1.title, file2.title)
-                 title_sim_sum += (t_sim * title_adjustment)
-            elif file1.title or file2.title:
-                 title_sim_sum += 0.0
-            if file1.artist and file2.artist:
-                art_sim = cached_string_similarity(file1.artist, file2.artist)
-                artist_sim_sum += art_sim
-            elif file1.artist or file2.artist:
-                artist_sim_sum += 0.0
-            if file1.albumartist and file2.albumartist:
-                aa_sim = cached_string_similarity(file1.albumartist, file2.albumartist)
-                albumartist_sim_sum += aa_sim
-            elif file1.albumartist or file2.albumartist:
-                albumartist_sim_sum += 0.0
-            if file1.album and file2.album:
-                alb_sim = cached_string_similarity(file1.album, file2.album)
-                album_sim_sum += alb_sim
-            elif file1.album or file2.album:
-                album_sim_sum += 0.0
+            s1, s2 = file1.size_mb, file2.size_mb
+            if s1 > 0 and s2 > 0:
+                ratio = s1 / s2 if s1 <= s2 else s2 / s1
+                size_similarity_sum += 1.0 if ratio >= 0.95 else ratio * ratio
+            # Names are normalized once. Avoid filling the shared LRU with
+            # unique per-track pairs that evict repeated artist/album values.
+            if prepared_file1.filename and prepared_file2.filename:
+                fn_sim = string_ratio(prepared_file1.filename, prepared_file2.filename) / 100.0
+                filename_sim_sum += fn_sim * filename_adjustment
+            if prepared_file1.title and prepared_file2.title:
+                title_sim = string_ratio(prepared_file1.title, prepared_file2.title) / 100.0
+                title_sim_sum += title_sim * title_adjustment
+
+            if common_credits:
+                # Keep the original addition order. Multiplication by the
+                # track count can change floating-point rounding.
+                artist_sim_sum += artist
+                albumartist_sim_sum += albumartist
+                album_sim_sum += album
+            else:
+                if file1.artist and file2.artist:
+                    artist_sim_sum += cached_string_similarity(file1.artist, file2.artist)
+                if file1.albumartist and file2.albumartist:
+                    albumartist_sim_sum += cached_string_similarity(file1.albumartist, file2.albumartist)
+                if file1.album and file2.album:
+                    album_sim_sum += cached_string_similarity(file1.album, file2.album)
             d1, d2 = file1.duration, file2.duration
             if d1 is not None and d2 is not None and d1 > 0 and d2 > 0:
-                 ratio = min(d1, d2) / max(d1, d2)
-                 duration_sim_sum += 1.0 if ratio >= 0.97 else (ratio * ratio if ratio > 0.8 else 0.0)
+                ratio = d1 / d2 if d1 <= d2 else d2 / d1
+                duration_sim_sum += 1.0 if ratio >= 0.97 else (ratio * ratio if ratio > 0.8 else 0.0)
             elif d1 is not None or d2 is not None :
                 duration_sim_sum += 0.0
             for key, value1 in prepared_file1.comparable_tags.items():
                 value2 = prepared_file2.comparable_tags.get(key)
                 if value2 is not None and value1 == value2:
                     additional_metadata_matches[key] += 1
+        similarity_scores['file_size'] = size_similarity_sum / num_files
         similarity_scores['filename'] = filename_sim_sum / num_files if num_files > 0 else 0.0
         similarity_scores['title'] = title_sim_sum / num_files if num_files > 0 else 0.0
         similarity_scores['artist'] = artist_sim_sum / num_files if num_files > 0 else 0.0
@@ -334,25 +332,11 @@ class ComparisonEngine:
         }
         similarity_scores['additional_metadata_details'] = additional_metadata_scores # This is Dict[str, float]
         weighted_score_sum = 0.0
-        current_total_weight = 0.0
-        for param, weight in self.weights.items():
-             score_value = similarity_scores.get(param) # Can be float or Dict for 'additional_metadata_details'
-             if score_value is not None and isinstance(score_value, (float, int)): # Process only numeric scores here
-                 weighted_score_sum += score_value * weight
-                 current_total_weight += weight
-             elif param == 'file_hash' and not self.enable_hashing:
-                 pass
-             elif param != 'additional_metadata_details' and score_value is None: # Log only if not the special details dict
-                 logger.debug(f"Weight defined for '{param}' but score not found in similarity_scores for pair {folder1.path.name} vs {folder2.path.name}. Skipping this weight.")
-        # Handle 'additional_metadata_details' separately as its value in similarity_scores is a dict
-        add_meta_details_dict = similarity_scores.get('additional_metadata_details')
-        if isinstance(add_meta_details_dict, dict):
-            additional_metadata_weighted_sum = sum(
-                score * config.SIMILARITY_WEIGHTS['additional_metadata_field_weight']
-                for score in add_meta_details_dict.values() if isinstance(score, (float, int))
-            )
-            weighted_score_sum += additional_metadata_weighted_sum
-            current_total_weight += len(add_meta_details_dict) * config.SIMILARITY_WEIGHTS['additional_metadata_field_weight']
+        for param, weight in self._weighted_fields:
+            weighted_score_sum += similarity_scores[param] * weight
+        metadata_weight = config.SIMILARITY_WEIGHTS["additional_metadata_field_weight"]
+        weighted_score_sum += sum(score * metadata_weight for score in additional_metadata_scores.values())
+        current_total_weight = self._numeric_weight + len(additional_metadata_scores) * metadata_weight
         final_weighted_score = (weighted_score_sum / current_total_weight) * 100 if current_total_weight > 0 else 0.0
         is_identical_by_hash = False # This refers to music files, determined earlier if hash_similarity == 1.0
         file_hash_score_for_boost_check = similarity_scores.get('file_hash', 0.0 if self.enable_hashing else 1.0)
@@ -360,22 +344,10 @@ class ComparisonEngine:
             file_hash_score_for_boost_check = 0.0
         if file_hash_score_for_boost_check < 0.9:
             metadata_strength_score_sum = 0.0
-            metadata_strength_weight_sum = 0.0
-            important_metadata_fields_for_boost = {
-                'title': self.weights.get('title', config.SIMILARITY_WEIGHTS.get('title',0)),
-                'album': self.weights.get('album', config.SIMILARITY_WEIGHTS.get('album',0)),
-                'artist': self.weights.get('artist', config.SIMILARITY_WEIGHTS.get('artist',0)),
-                'albumartist': self.weights.get('albumartist', config.SIMILARITY_WEIGHTS.get('albumartist',0)),
-                'duration': self.weights.get('duration', config.SIMILARITY_WEIGHTS.get('duration',0)),
-                'folder_name': self.weights.get('folder_name', config.SIMILARITY_WEIGHTS.get('folder_name',0)) * 0.5
-            }
-            for field, weight in important_metadata_fields_for_boost.items():
-                field_score = similarity_scores.get(field)
-                if isinstance(field_score, (float, int)) and weight > 0:
-                    metadata_strength_score_sum += field_score * weight
-                    metadata_strength_weight_sum += weight
-            if metadata_strength_weight_sum > 0:
-                avg_metadata_strength = (metadata_strength_score_sum / metadata_strength_weight_sum)
+            for field, weight in self._boost_fields:
+                metadata_strength_score_sum += similarity_scores[field] * weight
+            if self._boost_weight > 0:
+                avg_metadata_strength = metadata_strength_score_sum / self._boost_weight
                 if avg_metadata_strength > 0.7 and final_weighted_score < (avg_metadata_strength * 100 * 0.90):
                     target_score_based_on_metadata = avg_metadata_strength * 100
                     boost_amount = (target_score_based_on_metadata - final_weighted_score) * 0.6

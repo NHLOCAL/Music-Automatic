@@ -50,9 +50,37 @@ class UserDecisionStore:
         delete_folder_ids: Set[str],
         resolution_state: str,
     ) -> None:
+        record = self._build_record(snapshot, cluster_id, keeper_id, delete_folder_ids)
+        if record is not None:
+            self._apply_records({cluster_id: record})
+
+    def clear_decision(self, cluster_id: str) -> None:
+        self._apply_records({cluster_id: None})
+
+    def save_changes(
+        self,
+        snapshot: AnalysisSnapshot,
+        decisions: Dict[str, Optional[str]],
+        delete_selections: Dict[str, Set[str]],
+    ) -> None:
+        """Persist a single API request with one locked read and atomic replace."""
+        changes: Dict[str, Optional[dict]] = {}
+        for cluster_id, keeper_id in decisions.items():
+            if not keeper_id:
+                changes[cluster_id] = None
+                continue
+            record = self._build_record(snapshot, cluster_id, keeper_id, delete_selections.get(cluster_id, set()))
+            if record is not None:
+                changes[cluster_id] = record
+        if changes:
+            self._apply_records(changes)
+
+    def _build_record(
+        self, snapshot: AnalysisSnapshot, cluster_id: str, keeper_id: Optional[str], delete_folder_ids: Set[str]
+    ) -> Optional[dict]:
         cluster = snapshot.clusters.get(cluster_id)
         if cluster is None:
-            return
+            return None
 
         folder_ids = sorted(cluster.folder_ids)
         allowed_delete_folder_ids = {
@@ -68,34 +96,34 @@ class UserDecisionStore:
             for folder_id in folder_ids
             if folder_id in snapshot.albums
         }
-        record = {
+        return {
             "cluster_id": cluster_id,
             "folder_ids": folder_ids,
             "keeper_id": keeper_id if keeper_id in folder_ids else None,
             "delete_folder_ids": normalized_delete_folder_ids,
             "resolution_state": "user_selected" if keeper_id else "skipped",
             "album_paths": album_paths,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
         }
 
+    def _apply_records(self, changes: Dict[str, Optional[dict]]) -> None:
         with self._lock:
             data = self._read_data_unlocked()
             decisions = data.setdefault("decisions", {})
-            decisions[cluster_id] = record
-            data["schema_version"] = USER_DECISIONS_SCHEMA_VERSION
-            data["updated_at"] = record["updated_at"]
-            self._write_data_unlocked(data)
-
-    def clear_decision(self, cluster_id: str) -> None:
-        with self._lock:
-            data = self._read_data_unlocked()
-            decisions = data.setdefault("decisions", {})
-            if cluster_id not in decisions:
-                return
-            del decisions[cluster_id]
-            data["schema_version"] = USER_DECISIONS_SCHEMA_VERSION
-            data["updated_at"] = datetime.now(timezone.utc).isoformat()
-            self._write_data_unlocked(data)
+            updated_at = None
+            for cluster_id, record in changes.items():
+                if record is None:
+                    if cluster_id not in decisions:
+                        continue
+                    del decisions[cluster_id]
+                    updated_at = datetime.now(timezone.utc).isoformat()
+                else:
+                    updated_at = datetime.now(timezone.utc).isoformat()
+                    record["updated_at"] = updated_at
+                    decisions[cluster_id] = record
+            if updated_at is not None:
+                data["schema_version"] = USER_DECISIONS_SCHEMA_VERSION
+                data["updated_at"] = updated_at
+                self._write_data_unlocked(data)
 
     def decisions_for_snapshot(self, snapshot: AnalysisSnapshot) -> Dict[str, StoredUserDecision]:
         with self._lock:

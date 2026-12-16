@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import logging
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from .. import config
+from ..core.comparison_plan import ComparisonPlan
 from ..core.quality_analyzer import QualityAnalyzer
 from ..external.ml_similarity_model import MLSimilarityModel
 from ..models import FolderComparisonResult, FolderInfo
@@ -39,11 +41,12 @@ class ScoringService:
 
     def apply_scores(
         self,
-        comparison_results: List[FolderComparisonResult],
+        comparison_results: List[FolderComparisonResult] | ComparisonPlan,
         all_folders: Dict[Path, FolderInfo],
         cached_results_map: Dict[FrozenSet[str], FolderComparisonResult],
         progress_callback: Optional[ProgressCallback] = None,
         cache_result_callback: Optional[CacheResultCallback] = None,
+        progress_interval: int = 1,
     ) -> tuple[Dict[str, PairAnalysis], AnalysisWarnings]:
         warnings = AnalysisWarnings()
         self._calculate_quality_scores(comparison_results, all_folders, progress_callback)
@@ -73,46 +76,58 @@ class ScoringService:
 
         total_pairs = len(comparison_results)
         pairs: Dict[str, PairAnalysis] = {}
+        folder_ids: Dict[str, str] = {}
 
-        for chunk_start in range(0, total_pairs, self.ml_model.prediction_batch_size):
-            chunk = comparison_results[chunk_start:chunk_start + self.ml_model.prediction_batch_size]
+        plan = comparison_results if isinstance(comparison_results, ComparisonPlan) else None
+        replay = plan.replay if plan is not None else None
+        next_progress = 1
+
+        def report_through(current: int) -> None:
+            nonlocal next_progress
+            if progress_callback is None:
+                return
+            while next_progress <= current:
+                progress_callback("scoring", "מחשב ציוני דמיון", next_progress, total_pairs)
+                if next_progress == total_pairs:
+                    next_progress += 1
+                else:
+                    next_progress = min(next_progress + max(1, progress_interval), total_pairs)
+
+        rows = iter(comparison_results)
+        offset = 0
+        while chunk := list(islice(rows, self.ml_model.prediction_batch_size)):
             self._populate_ml_scores_for_chunk(
                 chunk_results=chunk,
                 all_folders=all_folders,
                 cached_results_map=cached_results_map,
             )
 
-            for chunk_index, result in enumerate(chunk):
-                offset = chunk_start + chunk_index + 1
+            for result in chunk:
+                offset += 1
                 if progress_callback:
-                    progress_callback("scoring", "מחשב ציוני דמיון", offset, total_pairs)
+                    report_through(replay[offset - 1][0] if replay is not None else offset)
+                if plan is not None and not result.is_identical_by_hash and result.ml_similarity_score is None:
+                    plan.complete = False
 
-                cache_key = frozenset({str(result.folder1_path), str(result.folder2_path)})
-                cached_result = cached_results_map.get(cache_key)
                 folder1_info = all_folders.get(result.folder1_path)
                 folder2_info = all_folders.get(result.folder2_path)
                 if not folder1_info or not folder2_info:
+                    if plan is not None:
+                        plan.complete = False
                     continue
 
                 algorithmic_score = float(result.weighted_score)
                 ml_score = None if result.is_identical_by_hash else result.ml_similarity_score
-                base_score = algorithmic_score
-                reason_codes: List[str] = []
-
-                if ml_score is not None:
-                    base_score = (
-                        algorithmic_score * config.BASE_SCORE_ALGORITHMIC_WEIGHT
-                        + ml_score * config.BASE_SCORE_ML_WEIGHT
-                    )
-                    reason_codes.append("ml_blended")
-                else:
-                    reason_codes.append("algorithmic_only")
+                base_score = self._blend(algorithmic_score, ml_score)
+                reason_codes = ["ml_blended" if ml_score is not None else "algorithmic_only"]
 
                 gemini_score = None
                 gemini_verdict = None
                 gemini_reason = None
                 gemini_error = None
                 if self._should_run_gemini(base_score, result.is_identical_by_hash):
+                    cache_key = frozenset((str(result.folder1_path), str(result.folder2_path)))
+                    cached_result = cached_results_map.get(cache_key)
                     gemini_verdict, gemini_score, gemini_reason, gemini_error = self._resolve_gemini(
                         result=result,
                         cached_result=cached_result,
@@ -140,23 +155,22 @@ class ScoringService:
                 elif config.is_review_candidate(final_score):
                     reason_codes.append("review_threshold")
 
-                if self._should_cache_result(result, final_score):
-                    cache_entry = self._build_cache_entry(result)
-                    if cache_result_callback is not None:
-                        cache_result_callback(cache_entry)
+                if cache_result_callback is not None and self._should_cache_result(result, final_score):
+                    cache_result_callback(self._build_cache_entry(result))
 
                 if self._should_retain_pair(result, final_score):
-                    folder_ids_sorted = sorted(
-                        [
-                            stable_id("folder", str(result.folder1_path)),
-                            stable_id("folder", str(result.folder2_path)),
-                        ]
-                    )
+                    first_path, second_path = str(result.folder1_path), str(result.folder2_path)
+                    for path in (first_path, second_path):
+                        if path not in folder_ids:
+                            folder_ids[path] = stable_id("folder", path)
+                    first_id = folder_ids[first_path]
+                    second_id = folder_ids[second_path]
+                    folder_ids_sorted = sorted((first_id, second_id))
                     pair_id = stable_id("pair", "|".join(folder_ids_sorted))
                     pairs[pair_id] = PairAnalysis(
                         pair_id=pair_id,
-                        folder1_id=stable_id("folder", str(result.folder1_path)),
-                        folder2_id=stable_id("folder", str(result.folder2_path)),
+                        folder1_id=first_id,
+                        folder2_id=second_id,
                         folder1_path=result.folder1_path,
                         folder2_path=result.folder2_path,
                         algorithmic_score=round(algorithmic_score, 4),
@@ -173,9 +187,29 @@ class ScoringService:
                     )
 
                 self._release_processed_result(result)
-                comparison_results[offset - 1] = None  # type: ignore[list-item]
+                if isinstance(comparison_results, list):
+                    comparison_results[offset - 1] = None  # type: ignore[list-item]
 
+        if replay is not None:
+            report_through(total_pairs)
         return pairs, warnings
+
+    @staticmethod
+    def _blend(algorithmic_score: float, ml_score: Optional[float]) -> float:
+        if ml_score is None:
+            return algorithmic_score
+        return (
+            algorithmic_score * config.BASE_SCORE_ALGORITHMIC_WEIGHT
+            + ml_score * config.BASE_SCORE_ML_WEIGHT
+        )
+
+    def cached_below_review(self, row: FolderComparisonResult) -> bool:
+        # Only compact, unchanged rows with a complete local prediction
+        # can be discarded before allocating a working copy.
+        if (self.use_gemini or row.is_identical_by_hash or row.similarity_scores != {}
+                or row.ml_similarity_score is None or type(row.weighted_score) is not float):
+            return False
+        return not self._should_retain_pair(row, self._blend(row.weighted_score, row.ml_similarity_score))
 
     def _should_retain_pair(self, result: FolderComparisonResult, final_score: float) -> bool:
         return result.is_identical_by_hash or config.is_review_candidate(final_score)
@@ -241,12 +275,12 @@ class ScoringService:
             if result.ml_similarity_score is not None:
                 continue
 
-            cache_key = frozenset({str(result.folder1_path), str(result.folder2_path)})
-            cached_result = cached_results_map.get(cache_key)
-            cached_ml_score = getattr(cached_result, "ml_similarity_score", None) if cached_result else None
-            if cached_ml_score is not None:
-                result.ml_similarity_score = float(cached_ml_score)
-                continue
+            if cached_results_map:
+                key = frozenset((str(result.folder1_path), str(result.folder2_path)))
+                cached_ml_score = getattr(cached_results_map.get(key), "ml_similarity_score", None)
+                if cached_ml_score is not None:
+                    result.ml_similarity_score = float(cached_ml_score)
+                    continue
 
             folder1_info = all_folders.get(result.folder1_path)
             folder2_info = all_folders.get(result.folder2_path)
@@ -266,16 +300,19 @@ class ScoringService:
 
     def _calculate_quality_scores(
         self,
-        comparison_results: List[FolderComparisonResult],
+        comparison_results: List[FolderComparisonResult] | ComparisonPlan,
         all_folders: Dict[Path, FolderInfo],
         progress_callback: Optional[ProgressCallback],
     ) -> None:
-        folders_for_quality = {
-            path
-            for result in comparison_results
-            for path in (result.folder1_path, result.folder2_path)
-            if path in all_folders
-        }
+        if isinstance(comparison_results, ComparisonPlan):
+            folders_for_quality = comparison_results.participating_paths().intersection(all_folders)
+        else:
+            folders_for_quality = {
+                path
+                for result in comparison_results
+                for path in (result.folder1_path, result.folder2_path)
+                if path in all_folders
+            }
         total = len(folders_for_quality)
         for index, folder_path in enumerate(sorted(folders_for_quality), start=1):
             if progress_callback:

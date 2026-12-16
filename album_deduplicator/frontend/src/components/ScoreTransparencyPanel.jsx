@@ -3,7 +3,7 @@ import { Popover } from "antd";
 import { Icon } from "./UI";
 import { formatPercent, getRepresentativeClusterPair } from "../utils";
 
-export function ScoreTransparencyPanel({ cluster, currentKeeperId }) {
+export const ScoreTransparencyPanel = React.memo(function ScoreTransparencyPanel({ cluster, currentKeeperId }) {
   const pair = getRepresentativeClusterPair(cluster, currentKeeperId ?? cluster?.recommended_keeper_id);
   if (!pair) return null;
 
@@ -23,4 +23,4 @@ export function ScoreTransparencyPanel({ cluster, currentKeeperId }) {
       </div>
     </Popover>
   );
-}
+});

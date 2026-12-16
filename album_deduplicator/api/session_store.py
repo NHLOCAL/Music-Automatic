@@ -14,6 +14,7 @@ from music_dup_lib.services import (
     AnalysisProgressEvent,
     AnalysisSnapshot,
     DeletionService,
+    DisplayProgress,
     DeleteExecution,
     DeletePreview,
     UserDecisionStore,
@@ -102,6 +103,8 @@ class SessionStore:
         self._decision_store = decision_store or UserDecisionStore()
         self.gemini_settings_store = GeminiSettingsStore()
         self.feedback_logger = UserFeedbackLogger()
+        # One orchestrator shares a read-modify-write cache across sessions.
+        self._analysis_lock = threading.Lock()
         self._lock = threading.Lock()
 
     def create_session(self, options: AnalysisOptions) -> SessionState:
@@ -128,10 +131,11 @@ class SessionStore:
             session.status = "running"
         self._push_event(session, "status", {"status": "running"})
         try:
-            snapshot = self._orchestrator.run(
-                session.options,
-                progress_handler=lambda event: self._handle_progress(session, event),
-            )
+            with self._analysis_lock:
+                snapshot = self._orchestrator.run(
+                    session.options,
+                    progress_handler=DisplayProgress(lambda event: self._handle_progress(session, event)),
+                )
             decisions = {
                 cluster_id: cluster.recommended_keeper_id if cluster.confidence_bucket == "safe" else None
                 for cluster_id, cluster in snapshot.clusters.items()
@@ -230,17 +234,7 @@ class SessionStore:
                 delete_selections=session.delete_selections,
                 excluded_folder_ids=session.deleted_folder_ids,
             )
-            for cluster_id, keeper_id in decisions.items():
-                if keeper_id:
-                    self._decision_store.save_decision(
-                        snapshot=session.snapshot,
-                        cluster_id=cluster_id,
-                        keeper_id=keeper_id,
-                        delete_folder_ids=session.delete_selections.get(cluster_id, set()),
-                        resolution_state=session.resolution_states.get(cluster_id, "user_selected"),
-                    )
-                else:
-                    self._decision_store.clear_decision(cluster_id)
+            self._decision_store.save_changes(session.snapshot, decisions, session.delete_selections)
             return session.preview
 
     def get_preview(self, session_id: str) -> DeletePreview:

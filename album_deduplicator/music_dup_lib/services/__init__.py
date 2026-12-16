@@ -1,4 +1,4 @@
-from .analysis_orchestrator import AnalysisOrchestrator, AnalysisOptions, AnalysisProgressEvent
+from .analysis_orchestrator import AnalysisOrchestrator, AnalysisOptions, AnalysisProgressEvent, DisplayProgress
 from .deletion_service import DeletionService
 from .dto import (
     AlbumCluster,

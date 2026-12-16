@@ -47,7 +47,9 @@ def load_and_prepare_data(train_csv_path, test_csv_path, target_column, irreleva
     actual_irrelevant_cols_test = [col for col in irrelevant_columns if col in test_df.columns]
     X_test_processed = test_df.drop(columns=actual_irrelevant_cols_test, errors='ignore')
     try:
-        X_test = X_test_processed[feature_names]
+        # A second column selection can copy the entire test matrix.
+        X_test = (X_test_processed if X_test_processed.columns.equals(X_train.columns)
+                  and X_train.columns.is_unique else X_test_processed[feature_names])
     except KeyError as e:
         print(f"שגיאה קריטית: אי התאמה בעמודות בין סט אימון ובדיקה. {e}")
         return None, None, None, None, None, None, None
@@ -137,9 +139,10 @@ def print_sample_predictions(model, X_test, y_test, original_test_df, num_sample
 
 # --- 3. הפעלה ראשית ---
 def main():
-    X_train, X_test, y_train, y_test, feature_names, _, original_test_df = load_and_prepare_data(
+    X_train, X_test, y_train, y_test, feature_names, original_train_df, original_test_df = load_and_prepare_data(
         TRAIN_CSV_FILE_PATH, TEST_CSV_FILE_PATH, TARGET_COLUMN, IRRELEVANT_COLUMNS_FOR_TRAINING
     ) # ישתמש בנתיבים המעודכנים
+    del original_train_df
     if X_train is None or X_test is None:
         print("סיום התוכנית עקב שגיאה בטעינת נתונים.")
         return

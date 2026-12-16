@@ -121,22 +121,26 @@ export function getRepresentativeClusterPair(cluster, preferredFolderId = null) 
   const pairs = Array.isArray(cluster.pairs) ? cluster.pairs : [];
   if (!pairs.length) return null;
 
-  const scopedPairs = preferredFolderId
-    ? pairs.filter((pair) => pair.folder1_id === preferredFolderId || pair.folder2_id === preferredFolderId)
-    : pairs;
-  const candidates = scopedPairs.length ? scopedPairs : pairs;
+  let best = null;
+  let foundPreferred = false;
+  for (const pair of pairs) {
+    const preferred = Boolean(preferredFolderId)
+      && (pair.folder1_id === preferredFolderId || pair.folder2_id === preferredFolderId);
+    if (foundPreferred && !preferred) continue;
+    if (!best || (preferred && !foundPreferred) || comparePairs(pair, best) < 0) {
+      best = pair;
+      foundPreferred = preferred;
+    }
+  }
+  return best;
+}
 
-  return candidates
-    .slice()
-    .sort((left, right) => {
-      if (left.final_score !== right.final_score) {
-        return left.final_score - right.final_score;
-      }
-      if (left.is_identical_by_hash !== right.is_identical_by_hash) {
-        return left.is_identical_by_hash ? -1 : 1;
-      }
-      return left.pair_id.localeCompare(right.pair_id, "he");
-    })[0] ?? null;
+function comparePairs(left, right) {
+  if (left.final_score !== right.final_score) return left.final_score - right.final_score;
+  if (left.is_identical_by_hash !== right.is_identical_by_hash) {
+    return left.is_identical_by_hash ? -1 : 1;
+  }
+  return left.pair_id.localeCompare(right.pair_id, "he");
 }
 
 export function getPairAlbumsLabel(pair, albums = []) {
@@ -313,9 +317,15 @@ export function buildDeletionWorkflowModel(clusters = [], preview = null, decisi
         ? albums.find((album) => album.folder_id === activeKeeperId) ?? null
         : null;
 
+      const albumsById = new Map();
+      if (previewItemsForCluster.length) {
+        for (const album of albums) {
+          if (!albumsById.has(album.folder_id)) albumsById.set(album.folder_id, album);
+        }
+      }
       const pending = previewItemsForCluster
         .map((item) => {
-          const album = albums.find((candidate) => candidate.folder_id === item.folder_id);
+          const album = albumsById.get(item.folder_id);
           if (!album) return null;
           return {
             ...album,

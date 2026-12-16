@@ -219,7 +219,7 @@ def test_folder_scanner_only_processes_leaf_album_candidates(monkeypatch, tmp_pa
         ),
     )
 
-    def fake_process_file(filepath: Path) -> FileInfo:
+    def fake_process_file(filepath: Path, *, without_art=None) -> FileInfo:
         return FileInfo(
             filename=filepath.name,
             filepath=filepath,

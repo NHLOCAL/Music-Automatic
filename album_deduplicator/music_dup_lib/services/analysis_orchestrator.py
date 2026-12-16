@@ -7,12 +7,14 @@ from typing import Callable, Dict, List, Optional
 
 from .. import config
 from ..core.comparison_engine import ComparisonEngine
+from ..core.comparison_plan import ComparisonPlan
 from ..core.data_store import DataStore
 from ..core.file_processor import FileProcessor
 from ..core.folder_scanner import FolderScanner
-from ..models import FolderInfo
+from ..models import FolderComparisonResult
 from .dto import AnalysisCounts, AnalysisSnapshot
 from .recommendation_service import RecommendationService
+from .repeat_scan import CompletedScan, prepare_repeat
 from .scoring_service import ScoringService
 
 logger = logging.getLogger(__name__)
@@ -46,8 +48,19 @@ class AnalysisProgressEvent:
 ProgressHandler = Callable[[AnalysisProgressEvent], None]
 
 
+@dataclass(frozen=True)
+class DisplayProgress:
+    """Opt into coalescing for interactive consumers, never for profilers."""
+
+    handler: ProgressHandler
+
+    def __call__(self, event: AnalysisProgressEvent) -> None:
+        self.handler(event)
+
+
 class AnalysisOrchestrator:
     def __init__(self, data_store: Optional[DataStore] = None):
+        self._completed_scan: CompletedScan | None = None
         self.data_store = data_store or DataStore(
             music_cache_file=config.MUSIC_DATA_CACHE_FILE,
             comparison_cache_file=config.COMPARISON_RESULTS_CACHE_FILE,
@@ -55,8 +68,10 @@ class AnalysisOrchestrator:
 
     def run(self, options: AnalysisOptions, progress_handler: Optional[ProgressHandler] = None) -> AnalysisSnapshot:
         self._emit(progress_handler, "setup", "מכין ניתוח", 0, 1)
-        if options.clear_cache and config.COMPARISON_RESULTS_CACHE_FILE.exists():
-            config.COMPARISON_RESULTS_CACHE_FILE.unlink()
+        if options.clear_cache:
+            cache_file = getattr(self.data_store, "comparison_cache_file", None)
+            if cache_file is not None:
+                cache_file.unlink(missing_ok=True)
 
         hash_strategy = self._hash_strategy_for_options(options)
         file_processor = FileProcessor(
@@ -75,20 +90,33 @@ class AnalysisOrchestrator:
         self._emit(progress_handler, "scan", "סריקה הושלמה", len(options.folders) or 1, len(options.folders) or 1)
 
         cached_results_map = {}
-        if not options.force_rescan and not options.clear_cache:
-            cached_results_map = self.data_store.load_comparison_results(cache_profile=hash_strategy)
+        # For a single prediction batch the existing list path is already bounded.
+        n = len(scanned_folders)
 
-        comparison_results = comparison_engine.find_similar_folders(
-            scanned_folders,
-            progress_callback=lambda current, total: self._emit(
-                progress_handler,
-                "matching",
-                "מאתר התאמות בין אלבומים",
-                current,
-                total,
-            ),
-            cached_results_map=cached_results_map,
-        )
+        def report_match(current: int, total: int) -> None:
+            self._emit(progress_handler, "matching", "מאתר התאמות בין אלבומים", current, total)
+
+        progress_interval = 1
+        if n * (n - 1) // 2 <= config.ML_PREDICTION_BATCH_SIZE:
+            if not options.force_rescan and not options.clear_cache:
+                cached_results_map = self.data_store.load_comparison_results(cache_profile=hash_strategy)
+            comparison_results = comparison_engine.find_similar_folders(
+                scanned_folders,
+                progress_callback=report_match if progress_handler else None,
+                cached_results_map=cached_results_map,
+            )
+        else:
+            comparison_results = comparison_engine.plan_comparisons(scanned_folders, cached_results_map)
+            # Group sizes completely determine eligible pairs. Keep the public
+            # per-pair callback contract, but display just the discovery total
+            # when the UI has explicitly requested coalesced progress.
+            total = len(comparison_results)
+            if total and isinstance(progress_handler, DisplayProgress):
+                report_match(total, total)
+                progress_interval = max(1, min(config.ML_PREDICTION_BATCH_SIZE, total // 1000))
+            elif progress_handler:
+                for index in range(1, total + 1):
+                    report_match(index, total)
         compared_pairs_total = len(comparison_results)
 
         scoring_service = ScoringService(
@@ -96,24 +124,62 @@ class AnalysisOrchestrator:
             use_gemini=options.gemini_enabled,
             gemini_api_key=options.gemini_api_key,
         )
+        fingerprint = completed_scan = None
+        if isinstance(comparison_results, ComparisonPlan):
+            fingerprint, completed_scan = prepare_repeat(
+                self._completed_scan, comparison_results, options, scoring_service, self.data_store, hash_strategy
+            )
+            cached_results_map = comparison_results.cache
         cache_updates = []
+
+        def collect_update(entry: FolderComparisonResult) -> None:
+            if cached_results_map:
+                key = frozenset((str(entry.folder1_path), str(entry.folder2_path)))
+                previous = cached_results_map.get(key)
+                if previous == entry and (
+                    str(previous.folder1_path) == str(entry.folder1_path)
+                    and str(previous.folder2_path) == str(entry.folder2_path)
+                ):
+                    return
+            cache_updates.append(entry)
+
         pair_analyses, warnings = scoring_service.apply_scores(
             comparison_results=comparison_results,
             all_folders=scanned_folders,
             cached_results_map=cached_results_map,
-            progress_callback=lambda step, message, current, total: self._emit(
+            progress_callback=None if progress_handler is None else lambda step, message, current, total: self._emit(
                 progress_handler, step, message, current, total
             ),
-            cache_result_callback=cache_updates.append,
+            cache_result_callback=collect_update,
+            progress_interval=progress_interval,
         )
 
-        if cache_updates:
-            self.data_store.save_comparison_results(
+        written_digest = None
+        # A forced scan replaces the previous comparison set, even when
+        # every former match is now below the cache threshold.
+        if cache_updates or options.force_rescan:
+            # A projected map is never a valid base for persistence.
+            if completed_scan is not None:
+                cached_results_map = self.data_store.load_comparison_results(cache_profile=hash_strategy)
+                completed_scan = fingerprint = None
+            extra = {"with_digest": True} if fingerprint and type(self.data_store) is DataStore else {}
+            written_digest = self.data_store.save_comparison_results(
                 cache_updates,
                 cache_profile=hash_strategy,
                 existing_results_map=cached_results_map,
+                **extra,
             )
 
+        if isinstance(comparison_results, ComparisonPlan) and completed_scan is None:
+            completed_scan = CompletedScan.after_scoring(
+                fingerprint, comparison_results, cache_updates,
+                written_digest, scoring_service,
+            )
+        # Release pair and feature caches before constructing the review graph.
+        del comparison_results, comparison_engine, scoring_service
+        # Drop the callback's references without mutating a retained replay.
+        cache_updates = []
+        cached_results_map = {}
         recommendation_service = RecommendationService(
             preferred_root=options.preferred_root,
             preferred_roots=options.preferred_roots,
@@ -142,6 +208,7 @@ class AnalysisOrchestrator:
             ),
             warnings=warnings,
         )
+        self._completed_scan = completed_scan
         self._emit(progress_handler, "complete", "הניתוח הושלם", 1, 1)
         return snapshot
 

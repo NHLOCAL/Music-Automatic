@@ -1,13 +1,59 @@
 import datetime
+import hashlib
 import json
 import logging
 import pickle
 from pathlib import Path
 import shutil
+from contextlib import contextmanager
+from tempfile import NamedTemporaryFile
 from typing import Dict, Any, List, Union, FrozenSet
 from .. import config
 from ..models import FolderComparisonResult
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _atomic_cache_file(path: Path, *, binary=False):
+    """Keep the previous cache intact on serialization or disk errors."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    options = {} if binary else {"encoding": "utf-8"}
+    temp = NamedTemporaryFile(
+        mode="w+b" if binary else "w", dir=path.parent, delete=False, **options
+    )
+    pending = Path(temp.name)
+    try:
+        with temp as stream:
+            yield stream
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def _write_music_cache(stream, folders: Dict[str, Any]) -> None:
+    # Encode one album at a time with the accelerated JSON encoder. Preserve
+    # order, Unicode and compact separators without a full-library string.
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+    stream.write("{")
+    for index, (path, folder) in enumerate(folders.items()):
+        if index:
+            stream.write(",")
+        stream.write(encoder.encode({path: folder})[1:-1])
+    stream.write("}")
+
+
+def _comparison_digest(stream) -> bytes | None:
+    # Bound read-ahead for the optional in-process replay. Hash the opened
+    # file, including its profile and keys, never a path or a timestamp.
+    if stream.seek(0, 2) > 4 * 1024 * 1024:
+        return None
+    stream.seek(0)
+    digest = hashlib.sha256()
+    while chunk := stream.read(128 * 1024):
+        digest.update(chunk)
+    return digest.digest()
+
+
 class DataStore:
     def __init__(self,
                  music_cache_file: Path = config.MUSIC_DATA_CACHE_FILE,
@@ -49,9 +95,8 @@ class DataStore:
             logger.info(f"Writing {len(data_to_write)} music data entries without reloading existing cache.")
         logger.info(f"Total music data entries after merge: {len(data_to_write)}")
         try:
-            self.music_cache_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.music_cache_file, 'w', encoding='utf-8') as f:
-                json.dump(data_to_write, f, ensure_ascii=False, separators=(',', ':'))
+            with _atomic_cache_file(self.music_cache_file) as f:
+                _write_music_cache(f, data_to_write)
             logger.info(f"Music data cache successfully updated and saved with {len(data_to_write)} total entries.")
         except TypeError as e:
              logger.error(f"Error serializing updated music data to JSON: {e}. Data might contain non-serializable types.", exc_info=True)
@@ -107,10 +152,18 @@ class DataStore:
         except Exception as e:
             logger.error(f"Unexpected error loading comparison cache file {self.comparison_cache_file}: {e}", exc_info=True)
             return {}
+    def comparison_file_matches(self, expected: bytes) -> bool:
+        try:
+            with self.comparison_cache_file.open("rb") as stream:
+                return _comparison_digest(stream) == expected
+        except OSError:
+            return False
+
     def save_comparison_results(self,
                                 results_to_update: Union[List[FolderComparisonResult], Dict[FrozenSet[Path], FolderComparisonResult], Dict[FrozenSet[str], FolderComparisonResult]],
                                 cache_profile: str = "partial",
-                                existing_results_map: Union[Dict[FrozenSet[str], FolderComparisonResult], None] = None):
+                                existing_results_map: Union[Dict[FrozenSet[str], FolderComparisonResult], None] = None,
+                                *, with_digest: bool = False) -> bytes | None:
         logger.info(f"Attempting to save/update comparison results to Pickle file: {self.comparison_cache_file}")
         if existing_results_map is None:
             existing_results_map = self.load_comparison_results(cache_profile=cache_profile)
@@ -121,11 +174,10 @@ class DataStore:
                 f"Reusing in-memory comparison cache with {len(existing_results_map)} existing entries. "
                 f"Merging with {len(results_to_update) if isinstance(results_to_update, (list, dict)) else 'N/A'} new/updated results."
             )
-        update_map_str_keys: Dict[FrozenSet[str], FolderComparisonResult] = {}
         if isinstance(results_to_update, list):
             for res in results_to_update:
-                key = frozenset({str(res.folder1_path), str(res.folder2_path)})
-                update_map_str_keys[key] = res
+                key = frozenset((str(res.folder1_path), str(res.folder2_path)))
+                existing_results_map[key] = res
         elif isinstance(results_to_update, dict):
             for key_set, res_val in results_to_update.items():
                 if not key_set: continue
@@ -133,14 +185,12 @@ class DataStore:
                 # This conversion correctly handles both FrozenSet[Path] and FrozenSet[str]
                 # by ensuring all items become strings, satisfying the dictionary's key type.
                 str_key_set = frozenset(str(item) for item in key_set)
-                update_map_str_keys[str_key_set] = res_val
+                existing_results_map[str_key_set] = res_val
                 # --- END OF FIX ---
         
-        existing_results_map.update(update_map_str_keys)
         logger.info(f"Total comparison results after merge: {len(existing_results_map)}")
         try:
-            self.comparison_cache_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.comparison_cache_file, 'wb') as f:
+            with _atomic_cache_file(self.comparison_cache_file, binary=True) as f:
                 pickle.dump(
                     {
                         "metadata": {"cache_profile": cache_profile},
@@ -148,7 +198,13 @@ class DataStore:
                     },
                     f,
                 )
+                # This handle still refers to our unpublished temporary file.
+                # Only expose its fingerprint after a successful replacement.
+                signature = None
+                if with_digest and 1024 <= len(existing_results_map) <= 50_000:
+                    signature = _comparison_digest(f)
             logger.info(f"Comparison results cache successfully updated and saved with {len(existing_results_map)} total entries.")
+            return signature
         except pickle.PicklingError as e:
             logger.error(f"Error pickling updated comparison results: {e}. Results might contain non-serializable types.", exc_info=True)
         except OSError as e:

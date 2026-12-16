@@ -63,7 +63,9 @@ def load_and_prepare_data(train_csv_path: Path, test_csv_path: Path, target_colu
     actual_irrelevant_cols_test = [col for col in irrelevant_columns if col in test_df.columns]
     X_test_processed = test_df.drop(columns=actual_irrelevant_cols_test, errors='ignore')
     try:
-        X_test = X_test_processed[feature_names]
+        # A second column selection can copy the entire test matrix.
+        X_test = (X_test_processed if X_test_processed.columns.equals(X_train.columns)
+                  and X_train.columns.is_unique else X_test_processed[feature_names])
     except KeyError as e:
         print(f"שגיאה קריטית: אי התאמה בעמודות בין סט אימון ובדיקה. {e}")
         return None, None, None, None, None, None, None
@@ -138,7 +140,11 @@ def tune_hyperparameters_gridsearch(X_train, y_train, X_test, y_test, random_sta
         "eval_metric": "mae"
     }
 
-    grid_search = GridSearchCV(estimator, param_grid, scoring='neg_mean_absolute_error', cv=3, verbose=2)
+    # main() fits the chosen parameters on the full training set with
+    # early stopping. The search only supplies scores and parameters.
+    grid_search = GridSearchCV(
+        estimator, param_grid, scoring='neg_mean_absolute_error', cv=3, verbose=2, refit=False
+    )
     
     # 4. העברת fit_params לקריאה
     grid_search.fit(X_train, y_train, **fit_params)
@@ -241,9 +247,10 @@ def print_sample_predictions(model, X_test, y_test, original_test_df, num_sample
 # --- 3. הפעלה ראשית ---
 def main():
     run_output_path = create_run_output_directory(OUTPUT_BASE_DIR)
-    X_train, X_test, y_train, y_test, feature_names, _, original_test_df = load_and_prepare_data(
+    X_train, X_test, y_train, y_test, feature_names, original_train_df, original_test_df = load_and_prepare_data(
         TRAIN_CSV_FILE_PATH, TEST_CSV_FILE_PATH, TARGET_COLUMN, IRRELEVANT_COLUMNS_FOR_TRAINING
     )
+    del original_train_df
     if X_train is None or X_test is None:
         print("סיום עקב שגיאה בטעינת נתונים."); return
 
