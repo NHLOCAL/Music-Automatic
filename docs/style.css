@@ -31,14 +31,12 @@ body {
 nav,
 a,
 h3,
-summary,
-.screen div {
+summary {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 .row,
-.screen div,
 summary {
   justify-content: space-between;
 }
@@ -126,8 +124,8 @@ ol {
 h1 {
   font-size: clamp(43px, 5.1vw, 69px);
   font-weight: 800;
-  letter-spacing: -0.042em;
-  line-height: 1.06;
+  letter-spacing: -0.022em;
+  line-height: 1.16;
 }
 h1 span {
   color: #267362;
@@ -251,20 +249,19 @@ section.split,
 }
 h2 {
   font-size: clamp(34px, 3.4vw, 47px);
-  letter-spacing: -0.036em;
-  line-height: 1.12;
+  letter-spacing: -0.016em;
+  line-height: 1.22;
   font-weight: 800;
 }
 .example,
-.screen {
+.tour {
   border: 2px solid var(--ink);
   border-radius: 12px;
   overflow: hidden;
   box-shadow: 6px 6px var(--ink);
   background: var(--paper);
 }
-.example h3,
-.screen div {
+.example h3 {
   padding: 14px 20px;
   background: #f6e5c4;
   border-bottom: 1px solid var(--ink);
@@ -298,8 +295,8 @@ mark {
   border-top: 1px solid var(--ink);
 }
 #how .wrap {
-  grid-template-columns: 0.87fr 1.13fr;
-  gap: 6%;
+  grid-template-columns: 0.78fr 1.22fr;
+  gap: 5%;
 }
 ol {
   padding: 0;
@@ -334,24 +331,6 @@ li p,
 details p {
   font-size: 19px;
   margin-top: 4px;
-}
-.screen {
-  display: block;
-  cursor: zoom-in;
-  width: 100%;
-}
-.screen img {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-.screen div {
-  background: var(--ink);
-  color: white;
-  direction: ltr;
-  font-weight: 700;
-  padding: 10px 16px;
-  font-size: 17px;
 }
 #faq {
   align-items: start;
@@ -397,35 +376,6 @@ details a {
 footer {
   flex-wrap: wrap;
   font-size: 17px;
-}
-dialog {
-  padding: 0;
-  border: 0;
-  border-radius: 12px;
-  max-width: 96vw;
-  max-height: 92vh;
-}
-dialog::backdrop {
-  background: #10211edb;
-}
-dialog img {
-  width: min(130vh, 95vw);
-  min-width: 880px;
-  display: block;
-}
-dialog form button {
-  position: fixed;
-  top: 12px;
-  left: 12px;
-  border: 1px solid;
-  border-radius: 50%;
-  background: white;
-  color: var(--ink);
-  width: 46px;
-  height: 46px;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
 }
 @media (max-width: 940px) {
   nav {
@@ -542,77 +492,346 @@ dialog form button {
     font-size: 18px;
   }
 }
+.tour-slot,
 .tour {
   min-width: 0;
 }
-.controls:not([hidden]) {
+.tour {
+  container-type: inline-size;
+}
+.tour button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  padding: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  margin-top: 18px;
-}
-.controls button {
-  display: inline-flex;
-  align-items: center;
   justify-content: center;
-  gap: 5px;
-  border: 1px solid var(--ink);
-  border-radius: 8px;
-  min-height: 42px;
-  padding: 5px 12px;
-  color: var(--ink);
-  background: var(--paper);
-  font:
-    700 17px Assistant,
-    Arial,
-    sans-serif;
-  cursor: pointer;
+  gap: 6px;
 }
-.controls button:last-child {
+.tools:not([hidden]) {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 8px 14px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 17px;
+}
+.paging {
+  display: flex;
+  gap: 8px;
+}
+.tools button {
+  min-height: 40px;
+  min-width: 40px;
+  border-radius: 7px;
+  font-weight: 700;
+}
+.tools button:hover:not(:disabled) {
+  background: #ffffff26;
+}
+.tools .next,
+.tools .prev {
+  padding: 0 12px;
+  width: 104px;
+  border: 1px solid #ffffff70;
+}
+.tools .next {
+  color: var(--ink);
   background: var(--lime);
 }
-.controls button:disabled {
-  opacity: 0.5;
+.tools .next:hover:not(:disabled) {
+  background: #cdf770;
+}
+.tools button:disabled {
+  opacity: 0.55;
   cursor: default;
 }
-.controls button:hover:not(:disabled) {
-  box-shadow: 2px 2px var(--ink);
+.tools .zoom {
+  justify-self: end;
 }
-.controls svg {
-  width: 18px;
-  height: 18px;
+.tools svg {
+  width: 19px;
 }
-.controls span {
+.tools :focus-visible {
+  outline-color: var(--lime);
+}
+.steps:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  background: #fffdf6;
+  border-bottom: 1px solid var(--line);
+}
+.steps button {
+  font-weight: 650;
   font-size: 17px;
-  font-weight: 700;
+  min-height: 48px;
+  box-shadow: inset 0 -3px transparent;
+}
+.steps button:hover {
+  background: #edf2e8;
+}
+.steps [aria-current] {
+  background: #e2eee7;
+  color: #12534a;
+  box-shadow: inset 0 -3px #176459;
+}
+.steps button:focus-visible {
+  outline-offset: -4px;
+}
+.viewport {
+  overflow: auto;
+  direction: ltr;
+}
+.scene {
+  position: relative;
+  isolation: isolate;
+  aspect-ratio: 29/19;
+  background: #faf7ee;
+}
+.still,
+.still img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.still {
+  cursor: zoom-in;
+}
+.still:focus-visible {
+  outline-offset: -3px;
+}
+.targets button {
+  position: absolute;
+  border-radius: 8px;
+  direction: rtl;
+}
+.targets .primary {
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 4px #147063,
+    0 1px 12px #164f4640;
+}
+.targets button:hover,
+.targets button:focus-visible {
+  background: #a2ffe340;
+  box-shadow:
+    0 0 0 2px white,
+    0 0 0 4px #126157;
+  outline: none;
+}
+.targets .finish {
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 0 4px #b33d36;
+}
+.targets .message {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  background: #16342ed9;
+  color: #fff;
+  direction: rtl;
   text-align: center;
+  padding: 14px;
 }
-dialog .controls:not([hidden]) {
-  position: sticky;
-  bottom: 0;
-  right: 0;
-  background: var(--paper);
-  margin: 0;
-  padding: 8px;
-  width: min(95vw, 130vh);
+.message strong {
+  font-size: clamp(18px, 4cqw, 30px);
 }
-dialog img {
-  width: min(119vh, 95vw);
+.message button {
+  position: static;
+  background: var(--lime);
+  padding: 10px 24px;
+  color: var(--ink);
+  font-weight: 700;
+}
+.announcement {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+body:has(dialog[open]) {
+  overflow: hidden;
 }
 dialog {
-  background: var(--paper);
+  border: none;
+  background: none;
+  padding: 0;
+  max-width: 98vw;
+  width: min(96vw, calc((94dvh - 114px) * 1.5263), 1440px);
+  max-height: 98dvh;
+  color: var(--ink);
+  border-radius: 12px;
 }
-@media (max-width: 550px) {
-  .controls button {
-    padding: 5px 8px;
-    font-size: 15px;
-    gap: 2px;
+dialog::backdrop {
+  background: #10211ee6;
+}
+dialog .tour {
+  box-shadow: none;
+}
+
+dialog .viewport {
+  max-height: calc(96dvh - 110px);
+}
+@media (max-width: 850px), (max-height: 540px) {
+  dialog {
+    width: 97vw;
   }
-  .controls span {
+  dialog .scene {
+    min-width: 860px;
+  }
+}
+@container (max-width:510px) {
+  .tools:not([hidden]) {
+    padding: 6px 7px;
     font-size: 15px;
   }
-  .controls svg {
+  .tools .prev,
+  .tools .next {
+    width: 82px;
+    padding: 0 4px;
+    gap: 3px;
+  }
+  .tools svg {
     width: 16px;
+  }
+  .steps button {
+    font-size: 15px;
+    min-height: 44px;
+  }
+  .targets .primary,
+  .targets .finish {
+    box-shadow:
+      0 0 0 1px white,
+      0 0 0 2px #147063;
+  }
+}
+dialog .still {
+  cursor: zoom-out;
+}
+.still {
+  touch-action: pan-x pan-y pinch-zoom;
+}
+@container (max-width:680px) {
+  .targets > button::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+  .targets button.primary,
+  .targets button.finish {
+    border-radius: 100px;
+  }
+}
+@container (max-width:420px) {
+  .targets button.primary::after,
+  .targets button.finish::after {
+    inset: -9px -5px;
+  }
+}
+.targets > button.primary,
+.targets > button.finish {
+  border-radius: 999px;
+}
+.message strong {
+  max-width: 85cqw;
+}
+.tour:has(.message) .still {
+  visibility: hidden;
+}
+.hero p {
+  text-wrap: balance;
+}
+@media (min-width: 801px) and (max-width: 1060px) {
+  #how .wrap {
+    grid-template-columns: 2fr 3fr;
+    gap: 4%;
+  }
+  #how li p {
+    font-size: 17px;
+  }
+  #how h3 {
+    font-size: 21px;
+  }
+}
+/* Frame the active window on phones while keeping the original image coordinates. */
+@media (max-width: 850px) {
+  dialog .tour[data-slide="setup"] .scene {
+    min-width: min(860px, 194cqw);
+  }
+  dialog .tour:is([data-slide="scanning"], [data-slide="summary"]) .scene {
+    min-width: min(860px, 155cqw);
+  }
+  dialog .tour[data-slide="review"] .scene {
+    min-width: min(950px, 130cqw);
+  }
+  dialog .tour[data-slide="finalize"] .scene {
+    min-width: min(920px, 175cqw);
+  }
+  dialog .tour:has(.message) .scene {
+    min-width: 100%;
+  }
+}
+@container (max-width:510px) {
+  .targets .primary,
+  .targets .finish {
+    font:
+      700 13px Assistant,
+      Arial,
+      sans-serif;
+    color: white;
+    background: #225555;
+    min-height: 25px;
+    translate: 0 -4px;
+    white-space: nowrap;
+  }
+  .targets .primary::before {
+    content: attr(aria-label);
+  }
+  .tour[data-slide="setup"] .targets .primary {
+    min-width: 94px;
+  }
+  .tour[data-slide="setup"] .targets .primary::before {
+    content: "התחל סריקה";
+  }
+  .tour[data-slide="finalize"] .targets .finish {
+    min-width: 82px;
+    background: #a53e39;
+  }
+  .tour[data-slide="finalize"] .targets .finish::before {
+    content: "סיום הדגמה";
+  }
+  .tour[data-slide="review"] .targets .primary {
+    font-size: 12px;
+  }
+  .targets .primary:hover {
+    background: #146458;
+  }
+}
+@media (max-width: 850px) {
+  dialog .viewport {
+    height: min(128cqw, 565px, calc(96dvh - 110px));
+    display: grid;
+    align-items: safe center;
+    scrollbar-width: none;
+    background: #f8f6ef;
+  }
+  dialog .scene {
+    width: 100%;
+  }
+  dialog .tour:has(.message) .scene {
+    height: 100%;
+    aspect-ratio: auto;
+  }
+  dialog .tour:has(.message) .still {
+    display: none;
   }
 }

@@ -16,8 +16,8 @@
       type="font/ttf"
       crossorigin
     />
-    <link rel="stylesheet" href="style.css?v=3" />
-    <script defer src="site.js?v=3"></script>
+    <link rel="stylesheet" href="style.css?v=4" />
+    <script defer src="site.js?v=4"></script>
   </head>
   <body>
     <a class="skip" href="#main">דלגו לתוכן</a>
@@ -160,24 +160,53 @@
               </li>
             </ol>
           </div>
-          <div class="tour" role="group" aria-label="הדגמת שלבי הסריקה">
-            <a
-              class="screen"
-              href="assets/setup.webp"
-              aria-label="הגדלת צילום מסך התוכנה"
-              ><div>
-                Music Automatic
-                <svg aria-hidden="true">
-                  <use href="assets/lucide.svg#expand" />
-                </svg>
+          <div class="tour-slot">
+            <div class="tour" role="group" aria-label="הדגמת שלבי הסריקה">
+              <div class="tools" hidden>
+                <strong>הדגמה</strong>
+                <div class="paging">
+                  <button type="button" class="prev">
+                    <svg aria-hidden="true">
+                      <use href="assets/lucide.svg#arrow-right" /></svg
+                    >הקודם
+                  </button>
+                  <button type="button" class="next">
+                    <span>הבא</span
+                    ><svg aria-hidden="true">
+                      <use href="assets/lucide.svg#arrow-left" />
+                    </svg>
+                  </button>
+                </div>
+                <button type="button" class="zoom" aria-label="הגדלת ההדגמה">
+                  <svg aria-hidden="true">
+                    <use href="assets/lucide.svg#expand" />
+                  </svg>
+                </button>
               </div>
-              <img
-                src="assets/setup.webp"
-                width="2320"
-                height="1580"
-                alt="מסך בחירת התיקיות עם תיקיית מוזיקה ותיקיית גיבוי"
-            /></a>
-            <div class="controls" hidden></div>
+              <div
+                class="steps"
+                role="group"
+                aria-label="בחירת שלב"
+                hidden
+              ></div>
+              <div class="viewport">
+                <div class="scene">
+                  <a
+                    class="still"
+                    href="assets/setup.webp"
+                    aria-label="הגדלת ההדגמה"
+                  >
+                    <img
+                      src="assets/setup.webp"
+                      width="2320"
+                      height="1520"
+                      alt="בחירת תיקיות לסריקה"
+                  /></a>
+                  <div class="targets"></div>
+                </div>
+              </div>
+              <div class="announcement" role="status"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -278,14 +307,6 @@
         דיווח על תקלה</a
       >
     </footer>
-    <dialog aria-label="צילום מסך התוכנה">
-      <form method="dialog">
-        <button aria-label="סגירה">
-          <svg aria-hidden="true"><use href="assets/lucide.svg#x" /></svg>
-        </button>
-      </form>
-      <img src="assets/setup.webp" alt="מסך בחירת תיקיות לסריקה" />
-      <div class="controls" hidden></div>
-    </dialog>
+    <dialog aria-label="הדגמה מוגדלת של שלבי הסריקה"></dialog>
   </body>
 </html>
