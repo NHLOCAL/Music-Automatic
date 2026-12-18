@@ -1,0 +1,16 @@
+<svg viewBox="0 0 360 360" xmlns="http://www.w3.org/2000/svg">
+<defs><filter id="grain"><feTurbulence baseFrequency=".63" numOctaves="3" stitchTiles="stitch"/></filter>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#f6bd6d"/><stop offset="1" stop-color="#ffebba"/></linearGradient></defs>
+<path fill="url(#sky)" d="M0 0h360v360H0z"/>
+<circle cx="181" cy="146" r="82" fill="#fff5ce"/>
+<path fill="#dc814e" d="M0 146Q40 114 110 164T254 156T360 117V360H0"/>
+<path fill="#a64d35" d="M0 130Q60 170 128 188T280 189T360 161V360H0"/>
+<path fill="#43776c" d="M0 205Q74 166 171 210T360 170V360H0"/>
+<path fill="#1e5049" d="M0 202Q65 276 185 218T360 222V360H0"/>
+<path fill="#102f2e" d="M0 258Q85 226 202 268T360 238V360H0"/>
+<path d="M0 310Q70 255 180 303T360 292" stroke="#fdd794" fill="none" stroke-width="2"/>
+<path d="M0 317Q70 262 180 310T360 299" stroke="#fdd794" fill="none"/>
+<g fill="#183c35"><path d="M161 159V94l59-14v63h-7V99l-45 11v49z"/><ellipse cx="153" cy="159" rx="15" ry="11" transform="rotate(-20 153 159)"/><ellipse cx="205" cy="144" rx="15" ry="11" transform="rotate(-20 205 144)"/></g>
+<path filter="url(#grain)" opacity=".32" d="M0 0h360v360H0z"/>
+<rect x="11" y="11" width="338" height="338" fill="none" stroke="#fff1ce" opacity=".8"/>
+</svg>

@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>מיוזיק אוטומטיק | איתור אלבומים כפולים במחשב</title>
+    <meta
+      name="description"
+      content="תוכנה חינמית בעברית שמזהה אלבומים כפולים, משווה בין העותקים וממליצה איזה מהם לשמור. להורדה ישירה ל-Windows."
+    />
+    <link rel="icon" href="assets/logo.webp" />
+    <link
+      rel="preload"
+      href="assets/assistant.ttf"
+      as="font"
+      type="font/ttf"
+      crossorigin
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="site.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">דלגו לתוכן</a>
+    <header>
+      <div class="wrap row">
+        <a class="brand" href="#main"
+          ><img src="assets/logo.webp" alt="" width="44" height="44" />Music
+          Automatic</a
+        >
+        <nav aria-label="ניווט ראשי">
+          <a href="#compare">מה ההבדל?</a><a href="#how">איך זה עובד?</a
+          ><a href="#faq">שאלות נפוצות</a>
+        </nav>
+        <a class="source" href="https://github.com/NHLOCAL/Music-Automatic"
+          ><svg aria-hidden="true">
+            <use href="assets/lucide.svg#code-xml" />
+          </svg>
+          קוד המקור</a
+        >
+      </div>
+    </header>
+    <main id="main">
+      <div class="hero">
+        <div class="wrap split">
+          <div>
+            <h1>אותו אלבום פעמיים?<br /><span>איזה מהם לשמור?</span></h1>
+            <p>
+              מיוזיק אוטומטיק מאתרת אלבומים כפולים בתיקיות המוזיקה שלכם, משווה
+              בין העותקים וממליצה איזה מהם כדאי לשמור.
+            </p>
+            <div class="actions">
+              <a
+                class="download"
+                href="https://github.com/NHLOCAL/Music-Automatic/releases/download/album-deduplicator-v0.3.0/Music-Automatic-0.3.0-setup-x64.exe"
+                ><svg aria-hidden="true">
+                  <use href="assets/lucide.svg#download" />
+                </svg>
+                הורדה חינם ל-Windows</a
+              ><small
+                >גרסה <bdi class="version">0.3.0</bdi> עבור Windows ב-64
+                סיביות</small
+              >
+            </div>
+          </div>
+          <div class="art" aria-hidden="true">
+            <div class="sleeve back"></div>
+            <div class="disc"></div>
+            <div class="sleeve front"></div>
+            <i
+              ><svg aria-hidden="true">
+                <use href="assets/lucide.svg#sparkles" /></svg></i
+            ><i
+              ><svg aria-hidden="true">
+                <use href="assets/lucide.svg#music" /></svg
+            ></i>
+          </div>
+        </div>
+      </div>
+      <section id="compare" class="wrap split">
+        <div>
+          <h2>לכאורה, אותו אלבום בדיוק.</h2>
+          <p>
+            רק מה? בעותק שבמחשב השירים באיכות גבוהה יותר, ודווקא בעותק שעל הנגן
+            יש שיר נוסף.
+          </p>
+          <p>
+            אפשר להשוות את רשימת השירים, העטיפות ואיכות ההקלטה, ואפילו להאזין
+            לשירים מתוך התוכנה לפני שמחליטים.
+          </p>
+        </div>
+        <div class="example">
+          <h3>
+            <svg aria-hidden="true">
+              <use href="assets/lucide.svg#disc-3" />
+            </svg>
+            לדוגמה, שני עותקים של אותו אלבום
+          </h3>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">מיקום</th>
+                <th scope="col">במחשב</th>
+                <th scope="col">בנגן</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">מספר שירים</th>
+                <td>12</td>
+                <td><mark>13</mark></td>
+              </tr>
+              <tr>
+                <th scope="row">קצב סיביות</th>
+                <td><mark dir="ltr">320 kbps</mark></td>
+                <td dir="ltr">128 kbps</td>
+              </tr>
+              <tr>
+                <th scope="row">רצועת בונוס</th>
+                <td>אין</td>
+                <td>יש</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section id="how">
+        <div class="wrap split">
+          <div>
+            <h2>איך זה עובד?</h2>
+            <ol>
+              <li>
+                <svg aria-hidden="true">
+                  <use href="assets/lucide.svg#folder-search" />
+                </svg>
+                <h3>בוחרים תיקיות</h3>
+                <p>
+                  מוסיפים את תיקיות המוזיקה ולוחצים על ״התחל סריקה״. אפשר לסרוק
+                  כמה כוננים יחד.
+                </p>
+              </li>
+              <li>
+                <svg aria-hidden="true">
+                  <use href="assets/lucide.svg#headphones" />
+                </svg>
+                <h3>עוברים על התוצאות</h3>
+                <p>
+                  התוכנה מרכזת את העותקים של כל אלבום זה לצד זה. משווים, מאזינים
+                  ובוחרים מה להשאיר.
+                </p>
+              </li>
+              <li>
+                <svg aria-hidden="true">
+                  <use href="assets/lucide.svg#trash-2" />
+                </svg>
+                <h3>מאשרים את הרשימה</h3>
+                <p>
+                  עוברים על התיקיות שסומנו להסרה. רק אחרי האישור שלכם הן עוברות
+                  לסל המחזור.
+                </p>
+              </li>
+            </ol>
+          </div>
+          <a
+            class="screen"
+            href="assets/setup.webp"
+            aria-label="הגדלת צילום מסך התוכנה"
+            ><div>
+              Music Automatic
+              <svg aria-hidden="true">
+                <use href="assets/lucide.svg#expand" />
+              </svg>
+            </div>
+            <img
+              src="assets/setup.webp"
+              width="2320"
+              height="1580"
+              alt="מסך בחירת התיקיות עם תיקיית מוזיקה ותיקיית גיבוי"
+          /></a>
+        </div>
+      </section>
+      <section id="faq" class="wrap split">
+        <h2>שאלות נפוצות</h2>
+        <div>
+          <details>
+            <summary>
+              מה אם שמות התיקיות שונים?
+              <svg aria-hidden="true">
+                <use href="assets/lucide.svg#plus" />
+              </svg>
+            </summary>
+            <p>
+              התוכנה משווה גם את השירים שבאלבום. היא יכולה לזהות עותקים דומים גם
+              אם שמות התיקיות אינם זהים.
+            </p>
+          </details>
+          <details>
+            <summary>
+              אפשר להעדיף את התיקייה שכבר סידרתי?
+              <svg aria-hidden="true">
+                <use href="assets/lucide.svg#plus" />
+              </svg>
+            </summary>
+            <p>
+              כן. במסך הבחירה מפעילים ״סדר עדיפות לשמירה״ ומעבירים את התיקייה
+              המועדפת לראש הרשימה בעזרת החצים.
+            </p>
+          </details>
+          <details>
+            <summary>
+              ואם אני רוצה להשאיר את שני העותקים?
+              <svg aria-hidden="true">
+                <use href="assets/lucide.svg#plus" />
+              </svg>
+            </summary>
+            <p>
+              אפשר לשמור את כל העותקים של אלבום מסוים ולהמשיך לאלבום הבא. ההמלצה
+              של התוכנה לא מחייבת.
+            </p>
+          </details>
+          <details>
+            <summary>
+              צריך חיבור לאינטרנט?
+              <svg aria-hidden="true">
+                <use href="assets/lucide.svg#plus" />
+              </svg>
+            </summary>
+            <p>
+              הסריקה וההשוואה פועלות במחשב עצמו. חיבור לאינטרנט ומפתח אישי
+              נדרשים רק אם מפעילים אימות נוסף באמצעות Gemini במקרים גבוליים.
+            </p>
+          </details>
+          <details>
+            <summary>
+              מה ההבדל בין זה למסדר הסינגלים?
+              <svg aria-hidden="true">
+                <use href="assets/lucide.svg#plus" />
+              </svg>
+            </summary>
+            <p>
+              <a href="https://singles-sorter.ze-kal.top/">מסדר הסינגלים</a>
+              מסדר שירים בודדים בתיקיות לפי אמנים. מיוזיק אוטומטיק משווה בין
+              עותקים של אלבומים שלמים.
+            </p>
+          </details>
+        </div>
+      </section>
+      <section class="install">
+        <div class="wrap row">
+          <div>
+            <h2>הורדה והתקנה</h2>
+            <p>מפעילים את הקובץ שירד ומתקינים. כל מה שצריך כבר בפנים.</p>
+          </div>
+          <div class="actions">
+            <a
+              class="download"
+              href="https://github.com/NHLOCAL/Music-Automatic/releases/download/album-deduplicator-v0.3.0/Music-Automatic-0.3.0-setup-x64.exe"
+              ><svg aria-hidden="true">
+                <use href="assets/lucide.svg#download" />
+              </svg>
+              הורדה חינם ל-Windows</a
+            ><small
+              >גרסה <bdi class="version">0.3.0</bdi> עבור Windows ב-64
+              סיביות</small
+            >
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap row">
+      <a href="https://nhlocal.github.io/">NH Local</a
+      ><a href="https://tools.ze-kal.top/"
+        ><svg aria-hidden="true"><use href="assets/lucide.svg#wrench" /></svg>
+        ארגז הכלים</a
+      ><a href="https://github.com/NHLOCAL/Music-Automatic/issues"
+        ><svg aria-hidden="true">
+          <use href="assets/lucide.svg#message-square" />
+        </svg>
+        דיווח על תקלה</a
+      >
+    </footer>
+    <dialog aria-label="צילום מסך התוכנה">
+      <form method="dialog">
+        <button aria-label="סגירה">
+          <svg aria-hidden="true"><use href="assets/lucide.svg#x" /></svg>
+        </button>
+      </form>
+      <img src="assets/setup.webp" alt="מסך בחירת תיקיות לסריקה" />
+    </dialog>
+  </body>
+</html>
