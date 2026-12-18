@@ -229,7 +229,9 @@ small {
 }
 .art i {
   position: absolute;
-  top: 0;
+  top: 1%;
+  width: 8%;
+  aspect-ratio: 1;
   left: 2%;
 }
 .art i:last-child {
@@ -238,9 +240,9 @@ small {
   transform: rotate(14deg);
 }
 .art svg {
-  width: 9%;
-  min-width: 36px;
-  height: auto;
+  width: 100%;
+  height: 100%;
+  display: block;
   stroke-width: 1.65;
 }
 section.split,
@@ -523,5 +525,20 @@ dialog button {
   }
   footer svg {
     display: none;
+  }
+}
+@media (max-width: 365px) {
+  .source svg {
+    display: none;
+  }
+  .brand {
+    font-size: 17px;
+  }
+  nav {
+    font-size: 15px;
+    gap: 6px;
+  }
+  .download {
+    font-size: 18px;
   }
 }
