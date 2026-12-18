@@ -119,7 +119,7 @@ function show(index) {
   if (!current) keeper = 0;
   const [file, title, description] = slides[index];
   const url =
-    "assets/" + (index === 4 && keeper ? "keep" + keeper : file) + ".webp";
+    "assets/" + (index === 4 && keeper ? "keep" + keeper : file) + ".webp?v=4";
   const decision =
     index === 4
       ? keeper
