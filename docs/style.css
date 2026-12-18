@@ -413,7 +413,7 @@ dialog img {
   min-width: 880px;
   display: block;
 }
-dialog button {
+dialog form button {
   position: fixed;
   top: 12px;
   left: 12px;
@@ -540,5 +540,79 @@ dialog button {
   }
   .download {
     font-size: 18px;
+  }
+}
+.tour {
+  min-width: 0;
+}
+.controls:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 18px;
+}
+.controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--ink);
+  border-radius: 8px;
+  min-height: 42px;
+  padding: 5px 12px;
+  color: var(--ink);
+  background: var(--paper);
+  font:
+    700 17px Assistant,
+    Arial,
+    sans-serif;
+  cursor: pointer;
+}
+.controls button:last-child {
+  background: var(--lime);
+}
+.controls button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.controls button:hover:not(:disabled) {
+  box-shadow: 2px 2px var(--ink);
+}
+.controls svg {
+  width: 18px;
+  height: 18px;
+}
+.controls span {
+  font-size: 17px;
+  font-weight: 700;
+  text-align: center;
+}
+dialog .controls:not([hidden]) {
+  position: sticky;
+  bottom: 0;
+  right: 0;
+  background: var(--paper);
+  margin: 0;
+  padding: 8px;
+  width: min(95vw, 130vh);
+}
+dialog img {
+  width: min(119vh, 95vw);
+}
+dialog {
+  background: var(--paper);
+}
+@media (max-width: 550px) {
+  .controls button {
+    padding: 5px 8px;
+    font-size: 15px;
+    gap: 2px;
+  }
+  .controls span {
+    font-size: 15px;
+  }
+  .controls svg {
+    width: 16px;
   }
 }
